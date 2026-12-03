@@ -31,7 +31,8 @@ browser-host approval gate):
              preflight, doctor — agent-free.
   act        open, close, refresh, serve start|stop,
              ryd-serve start|stop|restart — run and receipt.
-  sensitive  update, install, ryd-install — an agent invocation
+  sensitive  update, install, ryd-install, forma
+             --geometry / --blender — an agent invocation
              (actor "agent:<surface>") without --human-present
              refuses, with a receipt; a human at the terminal
              (the menu, or the default actor) is the presence.
@@ -66,6 +67,11 @@ Usage:
   somacomarchy preflight [args]     run the preflight checks
   somacomarchy doctor               preflight, if installed
   somacomarchy mem <tail|search|stats> [args]
+  somacomarchy forma --geometry [script]
+  somacomarchy forma --blender [script] [--out PATH]
+                                    forma's two lanes from the
+                                    terminal, no panel required
+                                    (see below)
   somacomarchy list                 the fleet table, rendered
                                     from the shipped fleet data
                                     (fleet.json), the CLI's own
@@ -166,6 +172,33 @@ gains the note "installed current; running build predates
 the last update (shell restart owed)". No record, no
 claim — a plugin whose state carries nothing gains
 nothing.
+
+Forma lanes (v0.2.8, the founder's sixth catch,
+2026-12-03 ~03:32 PT: "the cli needs to launch
+somacomarchy forma --blender or --geometry"): the forma
+panel would not launch on the founder's box that night,
+and the Blender test could not wait on it — so the lanes
+became terminal acts. `somacomarchy forma` resolves forma
+through the one resolution table, and the two flags
+compose forma's OWN verbs: --geometry runs forma-run
+eval --kernel and prints both lanes' measurements and
+the agreement verdict from the run envelope; --blender
+runs forma-blender (forma 0.4.1's verb over the shipped
+Blender-lane asset) and prints forma's receipt line,
+Blender's ASSEMBLED line, and the PNG path. The script
+argument is a file when it names one, inline pipe text
+otherwise; with none, --geometry falls back to the
+newest run's script (the forma-chat pattern) and
+--blender to the newest run's GLB. Prerequisites are
+handled in the open, never as silent chains: a missing
+engine or geometry bridge is installed by forma's own
+install verb as part of the act, receipted on the
+terminal — the order was that the launch works, not that
+it refuses — while Blender absent from PATH refuses
+naming exactly that, because system software is
+Preflight's heal lane, not the CLI's. The kernel lane's
+public name is the geometry lane; the harvest codename
+for its source project appears on no surface here.
 """
 
 import datetime
@@ -178,7 +211,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -1317,6 +1350,27 @@ commands:
   preflight [args]                    run the preflight checks
   doctor                              preflight, if installed
   mem <tail|search|stats> [args]      memory store verbs
+  forma --geometry [script]           forma's geometry lane
+                                      from the terminal: the
+                                      script (a file, inline
+                                      pipe text, or the newest
+                                      run's) derived through
+                                      forma AND the geometry
+                                      kernel, both measurements
+                                      and the agreement verdict
+                                      printed; a missing engine
+                                      or bridge is installed by
+                                      forma's own install verbs
+                                      as part of the act
+  forma --blender [script]            forma's Blender lane: a
+                                      GLB (a fresh eval, or the
+                                      newest run's) assembled by
+                                      headless Blender; forma's
+                                      receipt, Blender's
+                                      ASSEMBLED line, and the
+                                      PNG path printed; Blender
+                                      absent from PATH refuses,
+                                      naming exactly that
   list                                the fleet table, from the
                                       shipped fleet data; the
                                       CLI's own row marked [self]
@@ -3269,6 +3323,397 @@ def act_mem(ctx, sub, extra_args):
                       READ)
 
 
+# ---------------- forma lanes (v0.2.8) ----------------
+# The founder's sixth catch (2026-12-03 ~03:32 PT): "the
+# cli needs to launch somacomarchy forma --blender or
+# --geometry" — forma's two lanes as terminal acts, no panel
+# required (his panel would not launch on the box that
+# night; the test could not depend on it). The CLI composes
+# forma's OWN verbs (forma-install / forma-kernel-install /
+# forma-run / forma-blender) and prints their receipts in
+# its own voice; it derives nothing itself. Missing
+# prerequisites are handled in the open: a missing engine
+# (or geometry bridge) is installed by forma's own install
+# verb as part of the act, receipted — the order was that
+# the launch works, not that it refuses — while Blender
+# absent from PATH refuses naming exactly that (system
+# software is Preflight's heal lane, never the CLI's).
+# The kernel lane's public name is the GEOMETRY lane.
+
+FORMA_ID = "somacomarchy.forma"
+
+
+def forma_state_dir():
+    """Forma's state dir, resolved the way forma's own verbs
+    resolve it (bin/forma-run's state_dir): $FORMA_STATE_DIR,
+    else ${XDG_STATE_HOME:-~/.local/state}/omarchy/forma."""
+    env = os.environ.get("FORMA_STATE_DIR")
+    if env:
+        return env
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "omarchy", "forma")
+
+
+def _forma_product(name):
+    path = os.path.join(forma_state_dir(), "bin", name)
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def forma_newest_script():
+    """The newest run's script in forma's runs/ — the
+    forma-chat fallback's shape — or None."""
+    runs = os.path.join(forma_state_dir(), "runs")
+    try:
+        names = [n for n in os.listdir(runs)
+                 if n.endswith(".forma")]
+    except OSError:
+        return None
+    if not names:
+        return None
+    return max((os.path.join(runs, n) for n in names),
+               key=lambda p: os.path.getmtime(p))
+
+
+def _fmt_num(value):
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return "%.6g" % value
+    return str(value)
+
+
+def _forma_step(ctx, argv, timeout=300):
+    """Run one forma verb with stdout captured (its progress
+    rides stderr to the terminal, so a long install build is
+    visible) and parse the ONE JSON object the forma verbs
+    print on stdout. Returns (parsed_or_None, raw_stdout).
+    In --json mode nothing is printed here: the CLI's single
+    object is emit's."""
+    if not ctx.json:
+        print("$ %s" % " ".join(argv))
+    try:
+        proc = subprocess.run(argv, stdout=subprocess.PIPE,
+                              text=True, timeout=timeout)
+        raw = proc.stdout or ""
+    except subprocess.TimeoutExpired:
+        return None, "the verb exceeded %ds and was stopped" % timeout
+    except OSError as e:
+        return None, "the verb could not be started: %s" % e
+    text = raw.strip()
+    if text:
+        try:
+            parsed = json.loads(text.splitlines()[-1])
+            if isinstance(parsed, dict):
+                return parsed, raw
+        except ValueError:
+            pass
+    return None, raw
+
+
+def _forma_ensure(ctx, product, verb_name, label, first_build_note):
+    """Install one missing forma product through forma's own
+    install verb, as part of the act — receipted on the
+    terminal, never a silent chain. Returns (ok, error)."""
+    if _forma_product(product):
+        return True, None
+    verb = bin_path(FORMA_ID, verb_name)
+    if not verb:
+        return False, ("the installed forma tree carries no %s — "
+                       "the tree is incomplete" % verb_name)
+    if not ctx.json:
+        print("forma %s is not installed — running %s as part of "
+              "this act (%s)" % (label, verb_name, first_build_note))
+    result, _raw = _forma_step(ctx, [verb], timeout=1800)
+    if not result or not result.get("ok"):
+        err = (result or {}).get("error") \
+            or "the install verb did not answer readably"
+        return False, err
+    if not ctx.json:
+        bits = []
+        if result.get("version"):
+            bits.append(str(result["version"]))
+        if result.get("pin"):
+            bits.append("pin %s" % str(result["pin"])[:7])
+        print("%s: installed%s" % (verb_name,
+                                   " — " + ", ".join(bits) if bits
+                                   else ""))
+    return True, None
+
+
+def _forma_script_arg(script):
+    """Resolve the [script] argument the house way: an
+    existing file is a script file; anything else is inline
+    pipe text; no argument falls back to the newest run's
+    script (the forma-chat pattern). Returns
+    (argv_tail, label) or (None, None)."""
+    if script is not None:
+        if os.path.isfile(script):
+            return ["--script-file", script], \
+                "script file %s" % script
+        return ["--script", script], "inline script"
+    newest = forma_newest_script()
+    if newest:
+        return ["--script-file", newest], \
+            "newest run's script %s" % newest
+    return None, None
+
+
+def _forma_lane_gate(ctx, lane, argv):
+    """The sensitive-class gate for the lane acts (they may
+    install engines and run builds), in run_action's shape.
+    Returns an exit code when the act must not proceed, else
+    None."""
+    if ctx.actor.startswith("agent") and not ctx.human_present:
+        verdict = ("refused: sensitive action requires human "
+                   "presence (--human-present)")
+        if not ctx.json:
+            print("REFUSED forma %s — %s" % (lane, verdict))
+        emit(ctx, "forma", "forma", argv, "refused", verdict)
+        return EXIT_REFUSED
+    return None
+
+
+def act_forma_lane(ctx, lane, args):
+    """somacomarchy forma --geometry|--blender [script]
+    [--out PATH] — forma's lanes from the terminal."""
+    argv_record = [PROG, "forma", lane] + list(args)
+    script = None
+    out = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--out" and i + 1 < len(args):
+            out = args[i + 1]
+            i += 2
+        elif a.startswith("--out="):
+            out = a.split("=", 1)[1]
+            i += 1
+        elif script is None and not a.startswith("--"):
+            script = a
+            i += 1
+        else:
+            print("usage: somacomarchy forma --geometry [script] | "
+                  "somacomarchy forma --blender [script] "
+                  "[--out PATH]", file=sys.stderr)
+            return 2
+    if not installed_manifest(FORMA_ID):
+        return not_installed(ctx, "forma", "forma")
+    gated = _forma_lane_gate(ctx, lane, argv_record)
+    if gated is not None:
+        return gated
+    if lane == "--blender":
+        return _forma_blender(ctx, script, out, argv_record)
+    return _forma_geometry(ctx, script, argv_record)
+
+
+def _forma_geometry(ctx, script, argv_record):
+    tail, label = _forma_script_arg(script)
+    if ctx.dry_run:
+        if not ctx.json:
+            for step in ("forma-install (if the engine is missing)",
+                         "forma-kernel-install (if the geometry "
+                         "bridge is missing)",
+                         "forma-run eval --kernel (the script)"):
+                print("$ %s   [dry-run]" % step)
+        emit(ctx, "forma", "forma", argv_record, "dry-run", None)
+        return 0
+    if tail is None:
+        verdict = ("forma --geometry: no script given and no prior "
+                   "run's script in %s — pass a script file or "
+                   "inline pipe text"
+                   % os.path.join(forma_state_dir(), "runs"))
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "forma", "forma", argv_record, "failed", verdict)
+        return 1
+    ok, err = _forma_ensure(ctx, "forma", "forma-install",
+                            "engine", "the first build takes "
+                            "minutes")
+    if not ok:
+        verdict = "forma --geometry: the engine install failed: %s" % err
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "forma", "forma", argv_record, "failed", verdict)
+        return 1
+    ok, err = _forma_ensure(ctx, "forma-og-bridge",
+                            "forma-kernel-install", "geometry "
+                            "bridge", "the first build takes "
+                            "minutes")
+    if not ok:
+        verdict = ("forma --geometry: the geometry bridge install "
+                   "failed: %s" % err)
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "forma", "forma", argv_record, "failed", verdict)
+        return 1
+    verb = bin_path(FORMA_ID, "forma-run")
+    if not verb:
+        verdict = ("forma --geometry: the installed forma tree "
+                   "carries no forma-run — the tree is incomplete")
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "forma", "forma", argv_record, "failed", verdict)
+        return 1
+    if not ctx.json:
+        print("forma --geometry — %s" % label)
+    envelope, _raw = _forma_step(
+        ctx, [verb, "eval", "--kernel"] + tail, timeout=600)
+    if not envelope or not envelope.get("ok"):
+        err = (envelope or {}).get("error") \
+            or "forma-run did not answer readably"
+        verdict = "forma --geometry: %s" % err
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "forma", "forma", argv_record, "failed", verdict)
+        return 1
+    kernel = envelope.get("kernel") or {}
+    status = kernel.get("status") or "absent"
+    verdict = "geometry lane: %s" % status
+    lines = []
+    if status == "compared":
+        forma = kernel.get("forma") or {}
+        lane_m = kernel.get("kernel_lane") or {}
+        delta = kernel.get("delta") or {}
+        verdict = "geometry lane: %s" % kernel.get("verdict")
+        lines.append(
+            "forma lane:    volume %s · watertight %s · %s verts "
+            "/ %s faces · %s ms"
+            % (_fmt_num(forma.get("volume")),
+               _fmt_num(forma.get("watertight")),
+               _fmt_num(forma.get("verts")),
+               _fmt_num(forma.get("faces")),
+               _fmt_num(envelope.get("ms"))))
+        lines.append(
+            "geometry lane: volume %s · valid %s · closed %s · "
+            "%s verts / %s faces · pin %s"
+            % (_fmt_num(lane_m.get("volume")),
+               _fmt_num(lane_m.get("valid")),
+               _fmt_num(lane_m.get("closed")),
+               _fmt_num(lane_m.get("verts")),
+               _fmt_num(lane_m.get("faces")),
+               str(lane_m.get("pin") or "")[:7] or "-"))
+        agree = ("agreement: Δvolume %s · Δbbox %s — %s"
+                 % (_fmt_num(delta.get("volume")),
+                    _fmt_num(delta.get("bbox_max_abs")),
+                    kernel.get("verdict")))
+        if kernel.get("problems"):
+            agree += " (%s)" % "; ".join(kernel["problems"])
+        lines.append(agree)
+    else:
+        lines.append("geometry lane: %s — %s"
+                     % (status, kernel.get("reason")
+                        or "no reason carried"))
+        lines.append("forma lane:    the eval itself ran — its "
+                     "receipt is the run record below")
+    if envelope.get("receipt"):
+        lines.append("receipt: %s" % envelope["receipt"])
+    if not ctx.json:
+        for line in lines:
+            print(line)
+    emit(ctx, "forma", "forma", argv_record, 0, verdict,
+         extra={"geometry": kernel,
+                "formaRun": {"ms": envelope.get("ms"),
+                             "receipt": envelope.get("receipt"),
+                             "outputs": envelope.get("outputs")}}
+         if ctx.json else None)
+    return 0
+
+
+def _forma_blender(ctx, script, out, argv_record):
+    if not shutil.which("blender"):
+        verdict = ("forma --blender: blender not found on PATH — "
+                   "the Blender lane needs the box's Blender "
+                   "(system software; the CLI does not install "
+                   "it — Preflight's heal lane owns system "
+                   "software)")
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "forma", "forma", argv_record, "refused", verdict)
+        return 1
+    tail, label = None, None
+    if script is not None:
+        # A script means forma-blender runs a fresh eval; no
+        # script means it assembles the newest run's GLB, so
+        # nothing is passed and no engine is needed.
+        tail, label = _forma_script_arg(script)
+    if ctx.dry_run:
+        if not ctx.json:
+            steps = []
+            if script is not None:
+                steps.append("forma-install (if the engine is "
+                             "missing)")
+            steps.append("forma-blender (the assembly)")
+            for step in steps:
+                print("$ %s   [dry-run]" % step)
+        emit(ctx, "forma", "forma", argv_record, "dry-run", None)
+        return 0
+    if script is not None:
+        ok, err = _forma_ensure(ctx, "forma", "forma-install",
+                                "engine", "the first build takes "
+                                "minutes")
+        if not ok:
+            verdict = ("forma --blender: the engine install "
+                       "failed: %s" % err)
+            if not ctx.json:
+                print(verdict)
+            emit(ctx, "forma", "forma", argv_record, "failed",
+                 verdict)
+            return 1
+    verb = bin_path(FORMA_ID, "forma-blender")
+    if not verb:
+        verdict = ("forma --blender: the installed forma tree "
+                   "carries no forma-blender — it predates the "
+                   "Blender lane (forma 0.4.1); update forma first")
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "forma", "forma", argv_record, "failed", verdict)
+        return 1
+    if not ctx.json:
+        print("forma --blender — %s" % (label if script is not None
+                                        else "newest run's GLB"))
+    argv = [verb]
+    if tail is not None:
+        argv += tail
+    if out:
+        argv += ["--out", out]
+    envelope, _raw = _forma_step(ctx, argv, timeout=900)
+    if not envelope or not envelope.get("ok"):
+        err = (envelope or {}).get("error") \
+            or "forma-blender did not answer readably"
+        verdict = "forma --blender: %s" % err
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "forma", "forma", argv_record, "failed", verdict)
+        return 1
+    lines = []
+    forma = envelope.get("forma")
+    if forma:
+        lines.append(
+            "forma receipt: volume %s · watertight %s · %s verts "
+            "/ %s faces (%s)"
+            % (_fmt_num(forma.get("volume")),
+               _fmt_num(forma.get("watertight")),
+               _fmt_num(forma.get("verts")),
+               _fmt_num(forma.get("faces")),
+               envelope.get("formaReceipt") or "receipt"))
+    elif envelope.get("formaReceipt"):
+        lines.append("forma receipt: %s (no measures carried)"
+                     % envelope["formaReceipt"])
+    lines.append("blender: %s" % envelope.get("assembled"))
+    lines.append("png: %s" % envelope.get("png"))
+    if not ctx.json:
+        for line in lines:
+            print(line)
+    emit(ctx, "forma", "forma", argv_record, 0,
+         "blender lane: assembled — %s verts / %s faces"
+         % (envelope.get("verts"), envelope.get("faces")),
+         extra={"blender": envelope} if ctx.json else None)
+    return 0
+
+
 def act_list(ctx):
     """The fleet table, rendered from the shipped fleet data
     (fleet.json — the same file `install` reads its repos
@@ -3630,6 +4075,15 @@ def main(argv):
         return act_mem(ctx, rest[0], rest[1:])
     if cmd == "list":
         return act_list(ctx)
+    if cmd in ("forma", "somacomarchy.forma"):
+        key = resolve_panel(ctx, "forma", cmd)
+        if key == "forma":
+            if rest and rest[0] in ("--geometry", "--blender"):
+                return act_forma_lane(ctx, rest[0], rest[1:])
+            print("usage: somacomarchy forma --geometry [script] | "
+                  "somacomarchy forma --blender [script] "
+                  "[--out PATH]", file=sys.stderr)
+            return 2
     if cmd in ("-h", "--help", "help"):
         usage(sys.stdout)
         return 0

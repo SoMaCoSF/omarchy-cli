@@ -1355,6 +1355,96 @@ unchanged.
 - The fleet index row bump (cli 0.2.7) is the parent
   agent's act, as before.
 
+## v0.2.8 — forma's lanes, launched from the terminal
+
+The founder's sixth catch (2026-12-03 ~03:32 PT): "the
+cli needs to launch somacomarchy forma --blender or
+--geometry" — with the naming ruling that the kernel
+lane's harvest codename never appears on a product
+surface (the lane's public name is GEOMETRY). His forma panel
+would not launch on the box that night (the v0.2.7
+running-build gap, still owed its shell restart), and
+the Blender test he wanted to run — forma's GLB
+assembled by the Blender Preflight had just healed
+into place — could not depend on the panel. So the
+lanes became CLI acts, composing forma's own verbs;
+the CLI derives nothing itself.
+
+### What landed
+
+- `somacomarchy forma` resolves forma through the one
+  resolution table (short name and full id alike); any
+  other use of the name is a usage error naming the two
+  lanes. The acts are sensitive-class (they may install
+  engines and run builds): an agent actor without
+  --human-present refuses with a receipt.
+- `--geometry [script]` runs the installed tree's
+  forma-run eval --kernel and prints the receipt in the
+  CLI's voice: forma's line (volume · watertight · verts
+  / faces · ms), the geometry lane's line (volume ·
+  valid · closed · counts · pin), the agreement line
+  (Δvolume · Δbbox — PASS/DIVERGED, problems named), and
+  the run receipt's path. A non-compared kernel block
+  (refused / unavailable / failed / unmeasured) prints
+  its status and reason instead — stated, never dressed
+  as a comparison. --json carries the kernel block and
+  the run's outputs in the one object.
+- `--blender [script] [--out PATH]` runs forma 0.4.1's
+  forma-blender and prints forma's receipt line,
+  Blender's ASSEMBLED line, and the PNG path. With a
+  script, forma-blender evals fresh; without one, it
+  assembles the newest run's GLB (the CLI passes nothing
+  and needs no engine for that path).
+- Script resolution, one rule both lanes: an existing
+  file is a script file; anything else is inline pipe
+  text; no argument falls back to the newest run's
+  script (the forma-chat pattern) for --geometry and to
+  forma-blender's own newest-GLB resolution for
+  --blender.
+- Prerequisites, in the open: a missing engine
+  (state bin/forma) or geometry bridge
+  (bin/forma-og-bridge) is installed by forma's own
+  install verb as part of the act — stated before it
+  runs, its result line printed after; an install
+  failure ends the act with the verb's own error. The
+  founder's order was that the launch works, not that
+  it refuses. Blender is the one hard refusal: absent
+  from PATH, --blender refuses naming exactly that,
+  BEFORE any install chain (system software is
+  Preflight's heal lane, never the CLI's) — the fixture
+  proves the refusal precedes the installs with the
+  engine also missing.
+- The naming ruling rides this build: the kernel lane's
+  public name is the GEOMETRY lane (the flag, the
+  printed lines, the docs); the harvest codename for
+  its source project appears on no product surface —
+  swept in the forma tree's READMEs in the same act
+  (forma v0.4.1).
+
+### Fixtures
+
+tests/test_forma_lane.py (new, 41 checks) against a
+stub forma tree in a fake HOME: the cold geometry act
+installs engine then bridge then runs, in that order,
+with the installs stated; the warm act installs
+nothing; the no-argument fallback hands forma-run the
+newest run's script; the no-script refusal names
+itself; --json carries the verdict; the blender act
+prints forma's receipt, the ASSEMBLED line, and the
+PNG path for a script, the newest GLB, and a stated
+--out; the missing-Blender refusal names it and runs
+no install first; the agent gate refuses and then
+admits with presence; dry-run plans without running;
+bare `forma` is usage; the full id resolves. Totals in
+the ship record.
+
+### Snapshot and index
+
+- The shipped snapshot (bin/fleet.json) moves only the
+  cli row: 0.2.8.
+- The fleet index row bumps (cli 0.2.8, forma 0.4.1)
+  are the parent agent's act, as before.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —

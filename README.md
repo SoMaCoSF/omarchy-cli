@@ -92,6 +92,22 @@ records a landed update with a restart still owed —
 "installed current; running build predates the last
 update (shell restart owed)". No record, no claim.
 
+Forma's lanes are terminal acts too (0.2.8):
+`somacomarchy forma --geometry [script]` derives the
+script through forma and the geometry kernel and prints
+both lanes' measurements with the agreement verdict;
+`somacomarchy forma --blender [script] [--out PATH]`
+assembles a forma GLB in headless Blender and prints
+forma's receipt line, Blender's ASSEMBLED line, and the
+PNG path. The script is a file when it names one, inline
+pipe text otherwise; with none, each lane falls back to
+the newest run's record. A missing engine or geometry
+bridge is installed by forma's own install verb as part
+of the act, receipted on the terminal; Blender absent
+from PATH refuses, naming exactly that — system
+software is Preflight's heal lane, not the CLI's. No
+panel is required for either lane.
+
 ## The TUI
 
 ```
