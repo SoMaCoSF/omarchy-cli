@@ -1233,6 +1233,119 @@ place in it. Nothing underneath was reimplemented.
 - The fleet index row bump (cli 0.2.6) is the parent
   agent's act, as before.
 
+## v0.2.7 — the running-build gap, surfaced at update time
+
+Founder box evidence, 2026-12-03 ~03:21 PT: forma would
+not open after its update. The forma probe's own
+lastVerdict read "verdict: updated plugin 0.3.0 -> 0.3.1
+— restart the shell to load it" — the diagnosis existed
+in the plugin's state the whole time, but nothing
+surfaced it at the point of update; the founder spent
+twenty minutes trying doors against a shell still
+running the old build. The mechanism is the one the
+Bugs harvest identified (SOM-DOC-11067, capability 6):
+the shell caches compiled QML per path for its whole
+run, so updated QML on disk is not the running build
+until the shell restarts.
+
+### The detection method
+
+No plugin list, no verb's word: **the update's own
+changed-file set**. `_tree_fingerprint` hashes every
+file in the installed tree (.git excluded); two
+fingerprints — before the act, after it — diff into the
+changed set (`_changed_paths`), and `_qml_in` asks the
+one question that strands a running build: does the set
+carry a `.qml` path? Those two states are the same two
+the verbs' own snapshot and clone hold; the CLI reads
+them from the tree itself, so the claim is evidenced
+whether the act ran a plugin's verb or the generic
+apply. An unreadable tree fingerprints empty — no
+evidence, no claim.
+
+### What changed
+
+1. **Update outcomes name the restart when it is
+   owed.** In `update --all`, an `updated` row whose
+   diff carries QML gains the suffix " — restart the
+   shell to load it" (`_update_all_line`), and the pass
+   prints one more summary line when any row carried
+   it: "N updated plugin(s) carry QML changes: the
+   running shell still serves the old build until it
+   restarts." (the rows and a `qmlRestart` count ride
+   the --json summary object). A single `update <panel>`
+   through the panel's own verb prints the CLI outcome
+   line in the same shape when its diff carries QML.
+   The CLI's own row in the pass is fingerprinted the
+   same way — its tree carries Panel.qml like any
+   other.
+2. **The generic apply's restart clause is earned.**
+   Its verdict claimed the restart unconditionally;
+   it now diffs its own snapshot against the clone it
+   installed and carries the clause only when that
+   diff carries QML. A data-only generic update's
+   verdict no longer claims a restart it does not owe.
+3. **Check surfaces the record a plugin's state
+   already carries.** `restart_owed` reads the newest
+   verdict in the plugin's own state — both fleet
+   shapes: `verdicts.jsonl` ({"ts", "line"} rows, the
+   updatelib family) and `ui-state.json`'s `lastVerdict`
+   (forma's shape; the file's mtime is its timestamp) —
+   across the candidate state dirs the fleet actually
+   uses (the panel key, the id's tail,
+   `somacomarchy-<tail>`, `<key>-panel`, the dashed
+   id; existence decides). The record qualifies only
+   when the verdict names an update that landed
+   (`updated plugin ... -> V`, with V the version now
+   installed) and a shell restart. A `current` row then
+   gains the printed note — "installed current;
+   running build predates the last update (shell
+   restart owed)" — and a `restartOwed` object in
+   --json. Read-only; a plugin whose state carries no
+   such record gains nothing, and a record that landed
+   some other version earns no note.
+
+### The per-plugin half, noted not changed here
+
+The fleet's own update verbs (forma-update,
+cli-update, the updatelib family) persist the restart
+clause in their verdicts **unconditionally** — that is
+where forma's lastVerdict got it, and it is true often
+enough (a version bump usually touches QML) but it is
+boilerplate, not evidence. Those verbs live in their
+own trees and are out of this tranche's reach; the
+verb-side refinement — each verb conditions its clause
+on its own snapshot/clone diff, the way the generic
+apply now does — is the noted follow-up for their next
+versions. What this tranche closes is the CLI's side:
+the outcome lines, the pass summary, and check now
+evidence the gap at the point of update, whatever the
+verbs claim.
+
+### Fixtures (tests/test_qmlrestart.py, 15 checks)
+
+One fixture fleet behind a fixture index, in the
+updateall harness's shapes: a QML-changing verb update
+(single: the CLI outcome line carries the suffix; in
+the pass: its row does, and the summary line counts
+it), a data-only verb update (no suffix anywhere), a
+verbless QML update through the generic apply (row
+suffix + the apply verdict's earned clause), a
+data-only generic update (no suffix; the verdict does
+not claim a restart), and the check notes — forma's
+ui-state shape, the verdicts.jsonl shape, a record
+that landed another version (no note), and a plugin
+with no record at all (no note). test_plugin's version
+pins moved to 0.2.7; all prior suites otherwise
+unchanged.
+
+### Snapshot and index
+
+- The shipped snapshot (bin/fleet.json) moves only the
+  cli row: 0.2.7.
+- The fleet index row bump (cli 0.2.7) is the parent
+  agent's act, as before.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —

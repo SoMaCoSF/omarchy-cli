@@ -142,8 +142,33 @@ checkout) refuses in place with its reason, and the pass
 continues. One summary ends it — updated (old -> new),
 current, ahead, refused, failed, not installed, package
 not located, skipped by design — and the counts add up.
+
+The running-build gap (v0.2.7, the founder's fifth catch,
+2026-12-03 ~03:21 PT): an update can land new QML on disk
+while the running shell keeps serving the old build — the
+shell caches compiled QML per path for its whole run (the
+Bugs harvest, SOM-DOC-11067 capability 6) — and nothing at
+the point of update said so where the operator was looking:
+forma's own probe carried the diagnosis the whole time
+("updated plugin 0.3.0 -> 0.3.1 — restart the shell to
+load it", persisted in its state) while the founder spent
+twenty minutes trying doors against the stale shell. Now
+the CLI evidences the gap itself. An update act diffs the
+installed tree before and after (the same two states the
+verbs' snapshot and clone hold); when the changed set
+carries a .qml file, the outcome line gains "— restart
+the shell to load it" and an update --all pass adds a
+summary line counting such rows. And check surfaces the
+record a plugin's own state already carries: when its
+newest recorded verdict names an update that landed (the
+version now installed) and a shell restart, a current row
+gains the note "installed current; running build predates
+the last update (shell restart owed)". No record, no
+claim — a plugin whose state carries nothing gains
+nothing.
 """
 
+import datetime
 import hashlib
 import json
 import os
@@ -153,7 +178,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -569,6 +594,166 @@ def _same_bytes(path_a, path_b):
             return None
     da, db = digest(path_a), digest(path_b)
     return da is not None and da == db
+
+
+# ---------------- the running-build gap (v0.2.7) -----------
+# The shell caches compiled QML per path for its whole run,
+# so an update that changes a .qml file lands on disk while
+# the running shell serves the old build until it restarts.
+# The CLI evidences that from the update's own changed-file
+# set, and from the restart record a plugin's state carries.
+
+QML_RESTART_SUFFIX = " — restart the shell to load it"
+
+
+def _tree_fingerprint(root):
+    """{relpath: sha256} for every file under root, .git
+    excluded. Two fingerprints of the installed tree —
+    before an update act and after it — diff into the act's
+    changed-file set: the same two states the verbs' own
+    snapshot and clone hold, read from the tree itself, so
+    the CLI evidences the change instead of trusting a
+    verb's claim about it. An unreadable tree fingerprints
+    empty: no evidence, no claim."""
+    out = {}
+    if not root or not os.path.isdir(root):
+        return out
+    for dirpath, dirnames, filenames in os.walk(root):
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root)
+            try:
+                with open(path, "rb") as fh:
+                    out[rel] = hashlib.sha256(
+                        fh.read()).hexdigest()
+            except OSError:
+                continue
+    return out
+
+
+def _changed_paths(before, after):
+    """Relpaths added, removed, or content-changed between
+    two tree fingerprints."""
+    return {p for p in set(before) | set(after)
+            if before.get(p) != after.get(p)}
+
+
+def _qml_in(changed):
+    """True when a changed-file set carries QML — the
+    running shell's compiled cache is per .qml path, so
+    only a QML change strands the running build."""
+    return any(p.endswith(".qml") for p in changed)
+
+
+def _iso_epoch(text):
+    if not isinstance(text, str):
+        return 0.0
+    try:
+        dt = datetime.datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
+def _state_verdicts(state_dir):
+    """(epoch, line) for every verdict a plugin's own state
+    records, in the fleet's two shapes: verdicts.jsonl
+    ({"ts", "line"} rows — the updatelib family's apply
+    log) and ui-state.json's lastVerdict (forma's shape;
+    the file's mtime stands as its timestamp)."""
+    found = []
+    try:
+        with open(os.path.join(state_dir, "verdicts.jsonl"),
+                  encoding="utf-8") as fh:
+            for raw in fh:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("line"):
+                    found.append((_iso_epoch(row.get("ts")),
+                                  str(row["line"])))
+    except OSError:
+        pass
+    ui_path = os.path.join(state_dir, "ui-state.json")
+    ui = _read_json_file(ui_path)
+    if isinstance(ui, dict) and ui.get("lastVerdict"):
+        try:
+            ts = os.path.getmtime(ui_path)
+        except OSError:
+            ts = 0.0
+        found.append((ts, str(ui["lastVerdict"])))
+    return found
+
+
+def _plugin_state_dirs(key):
+    """Candidate state dirs for a panel, under the state
+    root — the names the fleet actually uses: the panel key
+    (forma, conversation, preflight, container, tessera),
+    the id's tail (remove-your-data, imbuuid-mem),
+    somacomarchy-<tail> (the manager), <key>-panel (the
+    CLI's own panel state), the dashed id. Existence
+    decides; a dir that is not there is not evidence."""
+    p = record_for(key)
+    tail = p["id"].split(".")[-1]
+    names = []
+    for name in (key, tail, "somacomarchy-" + tail,
+                 key + "-panel", p["id"].replace(".", "-")):
+        if name not in names:
+            names.append(name)
+    base = os.path.join(
+        os.environ.get("XDG_STATE_HOME")
+        or os.path.join(os.path.expanduser("~"),
+                        ".local", "state"),
+        "omarchy")
+    return [os.path.join(base, n) for n in names]
+
+
+def restart_owed(key):
+    """The restart-owed record in a plugin's OWN state, or
+    None: the newest verdict the plugin recorded names an
+    update that landed (-> the version now installed) and
+    a shell restart to load it — the diagnosis forma's
+    probe carried while the founder tried doors against a
+    shell still running the old build (2026-12-03). Read
+    only. No record, a newest verdict that is not an
+    update's, or one that landed some other version, is
+    no claim: check says nothing new."""
+    p = record_for(key)
+    installed = (installed_manifest(p["id"]) or {}).get(
+        "version")
+    if not installed:
+        return None
+    best = None
+    for state_dir in _plugin_state_dirs(key):
+        for ts, line in _state_verdicts(state_dir):
+            if best is None or ts >= best[0]:
+                best = (ts, line)
+    if best is None:
+        return None
+    line = best[1]
+    if "restart the shell" not in line \
+            or "updated plugin" not in line:
+        return None
+    m = re.search(r"->\s*([0-9][^\s]*)", line)
+    if not m:
+        return None
+    landed = m.group(1)
+    cmp = compare_versions(landed, installed)
+    if cmp is not None:
+        if cmp != 0:
+            return None
+    elif landed != installed:
+        return None
+    return {"verdict": line, "to": landed}
 
 
 def _run(argv, timeout=300):
@@ -1211,8 +1396,14 @@ def emit_clone_grade(ctx, key, grade):
             key, state, grade["current"] or "?",
             grade["latest"] or "?")
         verdict = "verdict: %s — %s" % (summary, grade["basis"])
+        note = restart_owed(key) \
+            if state == "current" else None
         if not ctx.json:
             print("%s — %s" % (summary, grade["basis"]))
+            if note:
+                print("%s: installed current; running "
+                      "build predates the last update "
+                      "(shell restart owed)" % key)
         extra = None
         if ctx.json:
             extra = {"state": state, "basis": grade["basis"],
@@ -1221,6 +1412,8 @@ def emit_clone_grade(ctx, key, grade):
                                "source": "clone",
                                "branch": grade.get("branch"),
                                "basis": grade["basis"]}}
+            if note:
+                extra["restartOwed"] = note
         emit(ctx, "check", key, grade["argv"], 0, verdict,
              extra=extra)
         return 0
@@ -1253,6 +1446,12 @@ def act_check_one(ctx, key):
         out = proc.stdout
         state, check = _grade_from_verb_output(key, out)
         if state is not None:
+            # The running-build half check can know (v0.2.7):
+            # a current install whose own state records an
+            # update that landed it, with a shell restart
+            # named, is current on disk only.
+            note = restart_owed(key) \
+                if state == "current" else None
             if not ctx.json:
                 summary = "%s: %s" % (key, state)
                 cur = (check or {}).get("current")
@@ -1261,11 +1460,17 @@ def act_check_one(ctx, key):
                     summary += " (%s -> %s)" % (cur or "?",
                                                 lat or "?")
                 print(summary)
+                if note:
+                    print("%s: installed current; running "
+                          "build predates the last update "
+                          "(shell restart owed)" % key)
                 if proc.stderr:
                     sys.stderr.write(proc.stderr)
             extra = None
             if ctx.json:
                 extra = {"state": state, "check": check}
+                if note:
+                    extra["restartOwed"] = note
             verdict = None
             for line in out.splitlines():
                 if line.startswith("verdict:"):
@@ -1359,7 +1564,25 @@ def act_update(ctx, key):
         # in clone_grade).
         return act_update_generic(ctx, key)
     argv = [verb] + p.get("update_args", [])
-    return run_action(ctx, "update", key, argv, SENSITIVE)
+    # The running-build surface (v0.2.7): fingerprint the
+    # tree around the verb; a QML change in what it did
+    # earns the outcome line its suffix, here where the
+    # operator is looking — not only in the plugin's own
+    # persisted verdict, where forma's sat unseen.
+    target = plugin_dir(p["id"])
+    before = _tree_fingerprint(target)
+    frm = (installed_manifest(p["id"]) or {}).get("version")
+    code = run_action(ctx, "update", key, argv, SENSITIVE)
+    if code == 0 and not ctx.dry_run and not ctx.json:
+        changed = _changed_paths(
+            before, _tree_fingerprint(target))
+        if _qml_in(changed):
+            to = (installed_manifest(p["id"]) or {}).get(
+                "version")
+            print("update %s: updated %s -> %s%s"
+                  % (key, frm or "?", to or "?",
+                     QML_RESTART_SUFFIX))
+    return code
 
 
 def act_update_generic(ctx, key):
@@ -1505,11 +1728,18 @@ def act_update_generic(ctx, key):
                         "not told" % (" ".join(argv),
                                       proc.returncode))
     say("enable: rescanPlugins + plugin enable")
-    verdict = ("verdict: updated plugin %s -> %s — restart "
-               "the shell to load it (generic apply from the "
-               "repo clone; %s)"
+    # The restart clause is earned, not boilerplate
+    # (v0.2.7): the changed set is the snapshot/clone diff
+    # — the pre-update copy against the clone that replaced
+    # it — and only a QML change in it strands the running
+    # build.
+    changed = _changed_paths(_tree_fingerprint(backup),
+                             _tree_fingerprint(dest))
+    verdict = ("verdict: updated plugin %s -> %s%s "
+               "(generic apply from the repo clone; %s)"
                % (grade["current"], grade["latest"],
-                  grade["basis"]))
+                  QML_RESTART_SUFFIX if _qml_in(changed)
+                  else "", grade["basis"]))
     if not ctx.json:
         print(verdict)
     emit(ctx, "update", key, [s["argv"] for s in steps], 0,
@@ -2274,7 +2504,7 @@ def _update_all_plugin(ctx, key, entry):
     pid = p["id"]
     row = {"key": key, "id": pid, "bucket": None,
            "from": None, "to": None, "reason": None,
-           "looked": None}
+           "looked": None, "qml": False}
     man = installed_manifest(pid)
     if not man:
         row["bucket"] = "not-installed"
@@ -2282,6 +2512,16 @@ def _update_all_plugin(ctx, key, entry):
     row["from"] = man.get("version")
     verb = bin_path(pid, p["update"]) if p.get("update") \
         else None
+    # The running-build evidence (v0.2.7): the installed
+    # tree's fingerprint before the act; grading never
+    # writes the plugin tree, so one before-image serves
+    # every act path below.
+    before = _tree_fingerprint(plugin_dir(pid))
+
+    def note_qml():
+        row["qml"] = _qml_in(_changed_paths(
+            before, _tree_fingerprint(plugin_dir(pid))))
+
     if ctx.dry_run:
         # The house dry-run: the plan prints, nothing
         # executes — the grading acts included (a check
@@ -2313,6 +2553,7 @@ def _update_all_plugin(ctx, key, entry):
                 row["bucket"] = "updated"
                 row["to"] = lat or (installed_manifest(pid)
                                     or {}).get("version")
+                note_qml()
             else:
                 row["bucket"] = "failed"
                 row["reason"] = "its update verb exited %s" \
@@ -2323,6 +2564,7 @@ def _update_all_plugin(ctx, key, entry):
             row["bucket"] = "updated"
             row["to"] = lat or (installed_manifest(pid)
                                 or {}).get("version")
+            note_qml()
         else:
             row["bucket"] = "failed"
             row["reason"] = "the generic apply failed " \
@@ -2345,6 +2587,7 @@ def _update_all_plugin(ctx, key, entry):
         elif after and after != row["from"]:
             row["bucket"] = "updated"
             row["to"] = after
+            note_qml()
         else:
             row["bucket"] = "current"
             row["to"] = row["from"]
@@ -2454,7 +2697,7 @@ def _update_all_self(ctx, entry):
     pid = PANELS["cli"]["id"]
     row = {"key": "cli", "id": pid, "bucket": None,
            "from": None, "to": None, "reason": None,
-           "looked": None}
+           "looked": None, "qml": False}
     man = installed_manifest(pid)
     if not man:
         row["bucket"] = "not-installed"
@@ -2475,7 +2718,10 @@ def _update_all_self(ctx, entry):
         row["bucket"] = "ahead"
         row["to"] = (entry or {}).get("version")
         return row
+    before = _tree_fingerprint(plugin_dir(pid))
     code = act_update_self(ctx)
+    row["qml"] = _qml_in(_changed_paths(
+        before, _tree_fingerprint(plugin_dir(pid))))
     after = (installed_manifest(pid) or {}).get("version")
     if code != 0:
         row["bucket"] = "failed"
@@ -2496,9 +2742,12 @@ def _update_all_self(ctx, entry):
 def _update_all_line(row):
     key, b = row["key"], row["bucket"]
     if b == "updated":
-        return "%s: updated %s -> %s" % (key,
+        line = "%s: updated %s -> %s" % (key,
                                          row["from"] or "—",
                                          row["to"] or "?")
+        if row.get("qml"):
+            line += QML_RESTART_SUFFIX
+        return line
     if b == "added":
         return "%s: installed by its route (record %s)" \
             % (key, row["to"] or "?")
@@ -2623,13 +2872,21 @@ def act_update_all(ctx):
     if bad:
         summary += " — failed rows: %s" % ", ".join(
             r["key"] for r in bad)
+    qml_rows = [r for r in rows
+                if r["bucket"] == "updated" and r.get("qml")]
     if not ctx.json:
         print(summary)
+        if qml_rows:
+            print("%d updated plugin(s) carry QML "
+                  "changes: the running shell still "
+                  "serves the old build until it restarts."
+                  % len(qml_rows))
     code = 0 if not bad else 1
     emit(ctx, "update", "all", [], code,
          "verdict: %s" % summary,
          extra={"summary": {"rows": rows,
-                            "counts": counts}}
+                            "counts": counts,
+                            "qmlRestart": len(qml_rows)}}
          if ctx.json else None)
     return code
 

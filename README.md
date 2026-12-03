@@ -80,6 +80,18 @@ itself runs last, and one summary ends the pass with the
 failed rows named; a row that refuses refuses in place
 and never aborts the rest.
 
+An update that changes a plugin's QML leaves the running
+shell serving the old build until it restarts (the shell
+caches compiled QML per path), and the CLI says so where
+you are looking (0.2.7): the update diffs the installed
+tree before and after, a QML change earns the outcome
+line a "— restart the shell to load it" suffix (and the
+`update --all` summary a line counting such rows), and
+`check` notes a current row whose own plugin state
+records a landed update with a restart still owed —
+"installed current; running build predates the last
+update (shell restart owed)". No record, no claim.
+
 ## The TUI
 
 ```
