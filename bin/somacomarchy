@@ -50,6 +50,11 @@ Usage:
   somacomarchy update --self        update the CLI itself:
                                     check, apply, refresh the
                                     installed copy (see below)
+  somacomarchy update --all         the whole fleet in one
+                                    pass: refresh, grade, and
+                                    update every entry in index
+                                    order, the CLI itself last
+                                    (see below)
   somacomarchy install <panel>      omarchy plugin add <repo>
   somacomarchy install all          every plugin-route fleet
                                     entry not yet installed,
@@ -114,6 +119,29 @@ skipped. Before v0.2.4 the verbs refused package entries
 with their route named and the sweep counted them as
 scenery — the offer on the TUI's face (i / u) executed
 nothing.
+
+Update all (the founder's fourth catch, 2026-12-03: "still
+feel like im jumping through hoops to update — on cli
+somacomarchy update --all need to do them all"): before
+v0.2.6 there was NO update --all at all — the words
+resolved "all" as a panel name and refused it as unknown,
+so bringing the fleet current meant one press per row plus
+a separate self-update errand. The pass closes that: the
+fleet index refreshes first; every entry is graded, then
+updated in index order — a plugin through its own update
+verb when the installed tree carries one, the generic
+apply when it does not (declared-branch grading honored
+throughout), a package entry by re-running its route with
+the sweep's argv tail, so a pass never restarts the shell
+mid-run; the CLI's own row runs LAST, because the process
+running the pass is the pre-update copy — it finishes the
+fleet on its own bytes, and a newer CLI the index serves
+is applied as the final act. Current and ahead rows are
+stated, never churned; a row that refuses (an undeclared
+checkout) refuses in place with its reason, and the pass
+continues. One summary ends it — updated (old -> new),
+current, ahead, refused, failed, not installed, package
+not located, skipped by design — and the counts add up.
 """
 
 import hashlib
@@ -125,7 +153,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -1069,6 +1097,19 @@ commands:
   update --self                       update the CLI itself:
                                       check, apply, refresh the
                                       installed copy
+  update --all                        update the whole fleet in
+                                      one pass: the index
+                                      refreshes first, every
+                                      entry is graded then
+                                      updated in index order
+                                      (its own verb, the generic
+                                      apply, or a package route
+                                      run with its sweep args),
+                                      and the CLI itself runs
+                                      last; one truthful summary
+                                      ends the pass, and a
+                                      failed row is named there,
+                                      never aborting the pass
   install <panel|id>                  omarchy plugin add <repo>
   install all                         run every fleet entry's
                                       route for the entries not
@@ -2166,6 +2207,433 @@ def act_check_package(ctx, key):
     return 1
 
 
+# ---------------- update --all (v0.2.6) -----------------
+# The founder's fourth catch (2026-12-03 ~02:10 PT): "still
+# feel like im jumping through hoops to update — on cli
+# somacomarchy update --all need to do them all."
+#
+# What was missing before this build, exactly: EVERYTHING
+# below. `update --all` did not exist in any form — the
+# words resolved "all" as a panel name and refused it as
+# unknown (check all and install all were sweeps; update
+# was not). The per-row machinery all existed — own verbs,
+# the generic apply, package routes, the self-update — but
+# only behind one press per row, plus a separate
+# self-update errand the operator had to remember.
+#
+# The pass composes those same paths, graded first:
+# a row is touched only when its grade says `available`
+# (current and ahead rows are stated, never churned), and
+# a grade that refuses — an undeclared checkout, through
+# clone_grade — refuses in place with its reason, the tree
+# untouched, the pass continuing. The CLI's own row is
+# deferred to the end: the process running the pass is the
+# pre-update copy, so it finishes the fleet on its own
+# bytes and act_update_self is the final act.
+
+
+def _grade_panel(ctx, key):
+    """(state, current, latest, error): one panel's grade,
+    computed the way act_check_one computes it — the
+    installed check verb parsed by the same reader, else
+    the clone-grade fallback — but quietly: update --all
+    grades to decide, then acts once, and the row's own
+    receipt is the update's. A verb that runs but does not
+    grade falls through to the clone, exactly as check
+    does; a state of None / "unknown" carries its reason
+    in error."""
+    p = record_for(key)
+    verb = bin_path(p["id"], p["check"]) if p.get("check") \
+        else None
+    if verb:
+        proc = subprocess.run([verb], capture_output=True,
+                              text=True)
+        state, check = _grade_from_verb_output(key,
+                                               proc.stdout)
+        if state is not None:
+            return state, (check or {}).get("current"), \
+                (check or {}).get("latest"), None
+        grade = clone_grade(key, CLONE_BASIS_UNGRADED)
+        return grade["state"], grade["current"], \
+            grade["latest"], grade["error"]
+    grade = clone_grade(key, CLONE_BASIS_VERBLESS)
+    return grade["state"], grade["current"], \
+        grade["latest"], grade["error"]
+
+
+def _update_all_plugin(ctx, key, entry):
+    """One plugin-route row of the update --all pass.
+    Returns the row dict {key, id, bucket, from, to,
+    reason, looked}; bucket is updated | current | ahead |
+    refused | failed | not-installed | dry-run. The act
+    itself is the single update's own path — the panel's
+    update verb when the installed tree carries one (the
+    v0.2.5 existence-test preference), the generic apply
+    when it does not — never a second implementation."""
+    p = record_for(key)
+    pid = p["id"]
+    row = {"key": key, "id": pid, "bucket": None,
+           "from": None, "to": None, "reason": None,
+           "looked": None}
+    man = installed_manifest(pid)
+    if not man:
+        row["bucket"] = "not-installed"
+        return row
+    row["from"] = man.get("version")
+    verb = bin_path(pid, p["update"]) if p.get("update") \
+        else None
+    if ctx.dry_run:
+        # The house dry-run: the plan prints, nothing
+        # executes — the grading acts included (a check
+        # verb is not run to grade a rehearsal).
+        if verb:
+            run_action(ctx, "update", key,
+                       [verb] + p.get("update_args", []),
+                       SENSITIVE)
+        else:
+            act_update_generic(ctx, key)
+        row["bucket"] = "dry-run"
+        row["to"] = (entry or {}).get("version")
+        return row
+    state, cur, lat, err = _grade_panel(ctx, key)
+    if state == "current":
+        row["bucket"] = "current"
+        row["to"] = cur or row["from"]
+        return row
+    if state == "ahead":
+        row["bucket"] = "ahead"
+        row["to"] = lat
+        return row
+    if state == "available":
+        if verb:
+            code = run_action(
+                ctx, "update", key,
+                [verb] + p.get("update_args", []), SENSITIVE)
+            if code == 0:
+                row["bucket"] = "updated"
+                row["to"] = lat or (installed_manifest(pid)
+                                    or {}).get("version")
+            else:
+                row["bucket"] = "failed"
+                row["reason"] = "its update verb exited %s" \
+                    % code
+            return row
+        code = act_update_generic(ctx, key)
+        if code == 0:
+            row["bucket"] = "updated"
+            row["to"] = lat or (installed_manifest(pid)
+                                or {}).get("version")
+        else:
+            row["bucket"] = "failed"
+            row["reason"] = "the generic apply failed " \
+                "(exit %s)" % code
+        return row
+    # No honest grade (state None / unknown).
+    if verb:
+        # The panel's own verb is the authority the grade
+        # could not read — the single-update path runs it
+        # the same way. The tree states the outcome: a
+        # moved version is the update; an unmoved one was
+        # already current.
+        code = run_action(ctx, "update", key,
+                          [verb] + p.get("update_args", []),
+                          SENSITIVE)
+        after = (installed_manifest(pid) or {}).get("version")
+        if code != 0:
+            row["bucket"] = "failed"
+            row["reason"] = "its update verb exited %s" % code
+        elif after and after != row["from"]:
+            row["bucket"] = "updated"
+            row["to"] = after
+        else:
+            row["bucket"] = "current"
+            row["to"] = row["from"]
+        return row
+    # Verb-less and ungradeable: the refusal, in place —
+    # the undeclared checkout lands here, its reason
+    # naming both branches, its tree untouched.
+    row["bucket"] = "refused"
+    row["reason"] = err or "no grade could be made"
+    emit(ctx, "update", key, [], "refused",
+         "verdict: refused: %s" % row["reason"])
+    return row
+
+
+def _update_all_package(ctx, key, entry):
+    """One package-route row of the pass: re-running the
+    route is its update path, with the sweep's argv tail
+    (the seat's --no-restart — a pass never restarts the
+    shell mid-run). The grade comes first, from the
+    route's own record (package_grade), and the install-all
+    sweep's treatment of package rows carries over: a
+    current or ahead row is stated, never re-run; a grade
+    that is unknown with its package located is named, not
+    run blind; a package that cannot be located is named
+    with every place looked."""
+    pid = entry["id"]
+    row = {"key": key, "id": pid, "bucket": None,
+           "from": None, "to": None, "reason": None,
+           "looked": None}
+    if not package_script(entry):
+        row["bucket"] = "by-design"
+        row["reason"] = (package_data(entry) or {}).get(
+            "why") or entry.get("note") \
+            or "the fleet data records no package route " \
+               "for it"
+        return row
+    pdir, how, looked = locate_package(entry)
+    if not pdir:
+        row["bucket"] = "not-located"
+        row["looked"] = [list(x) for x in looked]
+        row["reason"] = "looked: %s" % _looked_text(looked)
+        return row
+    grade = package_grade(entry, fetch=False)
+    row["from"] = grade["current"]
+    if grade["state"] == "current":
+        row["bucket"] = "current"
+        row["to"] = grade["current"]
+        return row
+    if grade["state"] == "ahead":
+        row["bucket"] = "ahead"
+        row["to"] = grade["latest"]
+        return row
+    if grade["state"] == "unknown":
+        row["bucket"] = "unknown"
+        row["reason"] = grade["error"] or "no grade could " \
+            "be made"
+        return row
+    argv = _package_argv(entry, pdir, sweep=True)
+    if not os.access(argv[0], os.X_OK):
+        row["bucket"] = "failed"
+        row["reason"] = "the located route script is not " \
+            "executable: %s" % argv[0]
+        return row
+    if ctx.dry_run:
+        if not ctx.json:
+            print("$ %s   [dry-run]" % " ".join(argv))
+        emit(ctx, "update", key, argv, "dry-run", None)
+        row["bucket"] = "dry-run"
+        return row
+    # The run rides the pass's own door gate (the sweep
+    # precedent: sweep_package runs its route the same
+    # way), receipted per row.
+    if ctx.json:
+        proc = subprocess.run(argv, capture_output=True,
+                              text=True)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        out = proc.stdout
+    else:
+        print("$ %s" % " ".join(argv))
+        proc = subprocess.run(argv)
+        out = ""
+    verdict = None
+    for line in out.splitlines():
+        if line.startswith("verdict:"):
+            verdict = line.strip()
+    emit(ctx, "update", key, argv, proc.returncode, verdict)
+    if proc.returncode != 0:
+        row["bucket"] = "failed"
+        row["reason"] = "its package route exited %s" \
+            % proc.returncode
+        return row
+    after = package_grade(entry, fetch=False)
+    row["to"] = after["current"] or grade["latest"]
+    row["bucket"] = "updated" if grade["installed"] \
+        else "added"
+    return row
+
+
+def _update_all_self(ctx, entry):
+    """The pass's last row: the CLI itself. The index
+    decides whether there is anything to do — a newer CLI
+    served there runs act_update_self as the final act;
+    a current or ahead row is stated, never churned. An
+    unorderable pair defers to the self sequence's own
+    check, the authority for its own tree."""
+    pid = PANELS["cli"]["id"]
+    row = {"key": "cli", "id": pid, "bucket": None,
+           "from": None, "to": None, "reason": None,
+           "looked": None}
+    man = installed_manifest(pid)
+    if not man:
+        row["bucket"] = "not-installed"
+        return row
+    row["from"] = man.get("version")
+    if ctx.dry_run:
+        act_update_self(ctx)
+        row["bucket"] = "dry-run"
+        row["to"] = (entry or {}).get("version")
+        return row
+    cmp = compare_versions(row["from"],
+                           (entry or {}).get("version"))
+    if cmp == 0:
+        row["bucket"] = "current"
+        row["to"] = row["from"]
+        return row
+    if cmp is not None and cmp > 0:
+        row["bucket"] = "ahead"
+        row["to"] = (entry or {}).get("version")
+        return row
+    code = act_update_self(ctx)
+    after = (installed_manifest(pid) or {}).get("version")
+    if code != 0:
+        row["bucket"] = "failed"
+        row["reason"] = "the self-update failed (exit %s)" \
+            % code
+    elif after and after != row["from"]:
+        row["bucket"] = "updated"
+        row["to"] = after
+    elif cmp is not None and cmp < 0:
+        row["bucket"] = "updated"
+        row["to"] = (entry or {}).get("version")
+    else:
+        row["bucket"] = "current"
+        row["to"] = row["from"]
+    return row
+
+
+def _update_all_line(row):
+    key, b = row["key"], row["bucket"]
+    if b == "updated":
+        return "%s: updated %s -> %s" % (key,
+                                         row["from"] or "—",
+                                         row["to"] or "?")
+    if b == "added":
+        return "%s: installed by its route (record %s)" \
+            % (key, row["to"] or "?")
+    if b == "current":
+        return "%s: current (%s)" % (key, row["from"]
+                                     or row["to"] or "?")
+    if b == "ahead":
+        return "%s: ahead (%s > %s) — left as is" \
+            % (key, row["from"] or "?", row["to"] or "?")
+    if b == "refused":
+        return "%s: refused — %s" % (key, row["reason"]
+                                     or "no reason stated")
+    if b == "failed":
+        return "%s: FAILED — %s" % (key, row["reason"]
+                                    or "no reason stated")
+    if b == "not-installed":
+        return "%s: not installed — install it with: " \
+            "somacomarchy install %s" % (key, key)
+    if b == "not-located":
+        return "%s: package not located — %s" \
+            % (key, row["reason"] or "")
+    if b == "by-design":
+        return "%s: skipped by design — %s" \
+            % (key, row["reason"] or "")
+    if b == "unknown":
+        return "%s: grade unknown — %s" \
+            % (key, row["reason"] or "no grade could be "
+               "made")
+    if b == "dry-run":
+        return "%s: dry-run — nothing executed" % key
+    return "%s: %s" % (key, b)
+
+
+def act_update_all(ctx):
+    """update --all: the whole fleet, one command. The
+    index refreshes first (begin_sweep, the sweeps'
+    discipline); every fleet entry is then graded and
+    updated in index order — plugins through their own
+    verb or the generic apply, package entries through
+    their route with its sweep args — and the CLI's own
+    row runs last, on the pass's own statement of that
+    ordering. One sensitive action, gated once at the
+    door. The summary at the end is the whole truth, and
+    its counts add up; the exit code is 0 when every row
+    is current-or-updated (stated rows — not installed,
+    ahead, package not located, by design, grade unknown —
+    are named, not failures, the check-all / install-all
+    precedent), non-zero with the failed and refused rows
+    named otherwise."""
+    if ctx.actor.startswith("agent") \
+            and not ctx.human_present:
+        verdict = ("refused: sensitive action requires "
+                   "human presence (--human-present)")
+        if not ctx.json:
+            print("REFUSED update all — %s" % verdict)
+        emit(ctx, "update", "all", [], "refused", verdict)
+        return EXIT_REFUSED
+    begin_sweep(ctx)
+    fleet, _src = load_fleet()
+    if not fleet:
+        msg = "no fleet data — nothing to update from"
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "update", "all", [], "no-data", None,
+             extra={"error": msg} if ctx.json else None)
+        return 1
+    records, by_id, _c = panel_tables()
+    for k, p in DOORLESS.items():
+        by_id[p["id"]] = k
+    rows = []
+    self_entry = None
+    for e in fleet:
+        pid = e.get("id")
+        if not pid:
+            continue
+        if pid == PANELS["cli"]["id"]:
+            # Deferred, not skipped: the self row is the
+            # pass's final act (below).
+            self_entry = e
+            continue
+        if entry_route(e) != "plugin":
+            key = package_key_for(pid) or by_id.get(pid) \
+                or pid.split(".")[-1]
+            row = _update_all_package(ctx, key, e)
+        else:
+            key = by_id.get(pid) or pid.split(".")[-1]
+            row = _update_all_plugin(ctx, key, e)
+        rows.append(row)
+        if not ctx.json:
+            print("update all — %s" % _update_all_line(row))
+    if self_entry is not None:
+        if not ctx.json:
+            print("update all — the CLI itself is the "
+                  "final act: this process (v%s) finishes "
+                  "the fleet pass on its own bytes; a newer "
+                  "CLI the index serves is applied last, "
+                  "and the refreshed command is what the "
+                  "next invocation runs" % VERSION)
+        row = _update_all_self(ctx, self_entry)
+        rows.append(row)
+        if not ctx.json:
+            print("update all — %s" % _update_all_line(row))
+    counts = {}
+    for row in rows:
+        counts[row["bucket"]] = counts.get(row["bucket"],
+                                           0) + 1
+    order = [("updated", "updated"), ("current", "current"),
+             ("ahead", "ahead"), ("refused", "refused"),
+             ("failed", "failed"),
+             ("not-installed", "not installed"),
+             ("not-located", "package not located"),
+             ("by-design", "skipped by design"),
+             ("unknown", "grade unknown"),
+             ("added", "installed by route"),
+             ("dry-run", "dry-run")]
+    parts = ["%d %s" % (counts[b], label)
+             for b, label in order if counts.get(b)]
+    summary = "update all: %s — %d rows" \
+        % (", ".join(parts), len(rows))
+    bad = [r for r in rows
+           if r["bucket"] in ("failed", "refused")]
+    if bad:
+        summary += " — failed rows: %s" % ", ".join(
+            r["key"] for r in bad)
+    if not ctx.json:
+        print(summary)
+    code = 0 if not bad else 1
+    emit(ctx, "update", "all", [], code,
+         "verdict: %s" % summary,
+         extra={"summary": {"rows": rows,
+                            "counts": counts}}
+         if ctx.json else None)
+    return code
+
+
 def act_install(ctx, name):
     """install <panel|id|all>, driven by the shipped fleet
     data: any fleet entry whose route is a plugin add can be
@@ -2705,13 +3173,17 @@ def menu(ctx):
             elif key in DOORLESS:
                 resolve_panel(ctx, "open", key)
         elif raw == "2":
-            sub = _pick("Updates:", [("check all", "all")]
+            sub = _pick("Updates:", [("check all", "all"),
+                                     ("update all (--all)",
+                                      "update-all")]
                         + [("check %s" % k, "check:" + k)
                            for k in panel_keys()]
                         + [("update %s" % k, "update:" + k)
                            for k in panel_keys()])
             if sub == "all":
                 act_check(ctx, "all")
+            elif sub == "update-all":
+                act_update_all(ctx)
             elif sub and sub.startswith("check:"):
                 act_check(ctx, sub.split(":", 1)[1])
             elif sub and sub.startswith("update:"):
@@ -2856,6 +3328,8 @@ def main(argv):
         return act_check(ctx, rest[0] if rest else "all")
     if cmd == "update" and rest == ["--self"]:
         return act_update_self(ctx)
+    if cmd == "update" and rest in (["--all"], ["all"]):
+        return act_update_all(ctx)
     if cmd == "update":
         if len(rest) == 1:
             pkey = package_key_for(rest[0])

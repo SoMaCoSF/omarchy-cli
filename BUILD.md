@@ -1093,6 +1093,138 @@ the fix on both trees the same night.
   "branch": "imbuement-first-class", the field this
   build's resolution reads (see the fix, above).
 
+## v0.2.6 — update --all: the whole fleet, one command
+
+Founder, 2026-12-03 ~02:10 PT: "still feel like im
+jumping through hoops to update — on cli somacomarchy
+update --all need to do them all."
+
+### What was missing (the delta, stated first)
+
+**Everything.** `update --all` did not exist in any form:
+the words resolved "all" as a panel name and refused it
+as unknown (exit 2 with usage). `check all` and
+`install all` were sweeps; update was one press per row,
+plus a separate `update --self` errand for the CLI's own
+row. The per-row machinery was all there — own verbs,
+the generic apply, package routes, the self-update —
+behind eleven separate invocations. This tranche is the
+sweep itself, its per-row grading, and the self row's
+place in it. Nothing underneath was reimplemented.
+
+### The contract as built (`act_update_all`)
+
+1. **Refresh first.** `begin_sweep` — the sweeps'
+   discipline since v0.2.1, the grading discipline since
+   v0.2.3: the pass grades against the freshly fetched
+   index; a failed refresh proceeds on the local copy
+   with the failure and the copy's age printed.
+2. **Every entry, in index order, graded before it is
+   touched.** The grade is the check's own grading
+   (`_grade_panel`: the installed check verb parsed by
+   act_check_one's reader, else the clone-grade fallback)
+   computed quietly; the act is the single update's own
+   path:
+   - `available` + an installed update verb → the verb
+     (the v0.2.5 existence-test preference);
+   - `available`, verb-less → the generic apply
+     (clone-grade, snapshot, replace, enable), with
+     v0.2.5's declared-branch grading honored throughout;
+   - `current` / `ahead` → stated, never churned — a
+     current row's update verb does not run;
+   - no honest grade + a verb → the verb runs (it is the
+     authority the grade could not read; the tree states
+     the outcome: a moved version is the update, an
+     unmoved one was current);
+   - no honest grade, verb-less → **refused in place**,
+     the reason on the row and receipted: the undeclared
+     checkout lands here, both branches named by
+     clone_grade, its tree untouched.
+   Package entries grade from their route's own record
+   (package_grade) and update by re-running the route
+   with the sweep's argv tail (`sweep_args` — the seat's
+   `--no-restart`, so a pass never restarts the shell
+   mid-run); the install-all sweep's package treatment
+   carries over (current/ahead stated, grade-unknown
+   named and not run blind, not-located named with every
+   place looked, script-less entries skipped by design
+   with their why).
+3. **The CLI itself last.** The cli row is deferred out
+   of the index-order loop, and the pass says why on its
+   face before the row is processed: this process (the
+   pre-update copy) finishes the fleet pass on its own
+   bytes; a newer CLI the index serves then runs
+   `act_update_self` — unchanged — as the final act. An
+   index that serves the installed version (or an older
+   one) states the row current (or ahead) and runs
+   nothing; an unorderable pair defers to the self
+   sequence's own check.
+4. **One truthful summary.** Per row, one outcome line
+   as it lands; at the end, one summary line — counts
+   per bucket (updated with old -> new on the row lines,
+   current, ahead, refused, failed, not installed,
+   package not located, skipped by design, grade
+   unknown, installed-by-route) and the row total, the
+   counts adding up by construction — plus, on a
+   non-zero exit, the failed rows named. `--json` ends
+   with the pass's own object: `{summary: {rows,
+   counts}}`. Exit 0 when no row failed or refused;
+   stated rows (not installed, ahead, not located, by
+   design, grade unknown) are named, not failures — the
+   check-all / install-all precedent. One failure never
+   aborts the pass: it is receipted and the pass
+   continues. The whole pass is one sensitive action,
+   gated once at the door (an agent without presence is
+   refused whole, exit 3, nothing run). `--dry-run`
+   follows the house pattern: the plan prints per row,
+   nothing executes — grading subprocesses included.
+   The bare spelling `update all` works too, matching
+   check/install; the numbered menu's Updates list gains
+   "update all (--all)".
+
+### Tests (v0.2.6)
+
+- tests/test_updateall.py (new, 25 checks): ONE fixture
+  fleet behind a fixture index repo — the refresh-first
+  discipline is proven by the rows themselves, since the
+  fixture entries exist nowhere else. In one invocation:
+  forma updated through its own verb; a verb-less plugin
+  updated through the generic apply; a branch-tracking
+  plugin updated along its declared branch; the package
+  route re-run with its sweep args (marker and receipt
+  at the new record); conversation current (its verb
+  never ran); tessera ahead (left as is); the design-only
+  package skipped by design; an unlocatable package named
+  with the places looked; preflight not installed,
+  stated; an undeclared checkout REFUSED in place — both
+  branches named, tree byte-untouched — and the pass
+  completing the rest around it. The CLI's row, placed
+  mid-index in the fixture, runs LAST (the stub log's
+  order proves it) under the pass's printed ordering
+  statement. Summary counts add up (5 updated, 1 current,
+  1 ahead, 1 refused, 1 not installed, 1 package not
+  located, 1 skipped by design — 11 rows), the refused
+  row is named a failed row, exit 1; the same fleet
+  without the rogue exits 0, in text, in --json (the
+  final object is the pass summary, counts summing to
+  the row count), and under the bare `update all`
+  spelling. The agent gate refuses the pass whole; the
+  dry-run prints the plan and runs nothing.
+- Superseded assertion, updated in place with the
+  supersession named: test_fleetfix's menu drive — the
+  Updates menu gained an item at position 2, so its
+  numeric path to "check forma" moved from 5 to 6.
+- test_plugin version pins moved to 0.2.6. All prior
+  suites otherwise unchanged and green; totals in the
+  ship record.
+
+### Snapshot and index
+
+- The shipped snapshot (bin/fleet.json) moves only the
+  cli row: 0.2.6.
+- The fleet index row bump (cli 0.2.6) is the parent
+  agent's act, as before.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —

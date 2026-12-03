@@ -52,7 +52,7 @@ class TestManifestShape(unittest.TestCase):
         with open(os.path.join(TREE, "manifest.json")) as fh:
             manifest = json.load(fh)
         self.assertEqual(manifest["id"], "somacomarchy.cli")
-        self.assertEqual(manifest["version"], "0.2.5")
+        self.assertEqual(manifest["version"], "0.2.6")
         self.assertEqual(manifest["schemaVersion"], 1)
         self.assertTrue(manifest["keepLoaded"])
         self.assertIn("panel", manifest["kinds"])
@@ -75,7 +75,7 @@ class TestManifestShape(unittest.TestCase):
         rc, out, _ = run([sys.executable, COMMAND, "--version"],
                          base_env())
         self.assertEqual(rc, 0)
-        self.assertEqual(out.strip(), "somacomarchy 0.2.5")
+        self.assertEqual(out.strip(), "somacomarchy 0.2.6")
         # the installer's payload sits beside it, as it requires
         for name in ("fleet.json", "aliases.sh", "cli-install",
                      "clitui.py", "somacomarchy-tui",
@@ -184,7 +184,7 @@ class TestProbeAndState(FakeHomeCase):
         self.assertEqual(status["plugin"]["id"], "somacomarchy.cli")
         self.assertEqual(status["command"]["state"], "absent")
         self.assertIsNone(status["command"]["installedVersion"])
-        self.assertEqual(status["command"]["treeVersion"], "0.2.5")
+        self.assertEqual(status["command"]["treeVersion"], "0.2.6")
         self.assertEqual(status["settings"]["activeTab"], "status")
 
     def test_installed_command_reads_current(self):
@@ -192,7 +192,7 @@ class TestProbeAndState(FakeHomeCase):
         status = self.probe()
         self.assertEqual(status["command"]["state"], "current")
         self.assertEqual(status["command"]["installedVersion"],
-                         "0.2.5")
+                         "0.2.6")
         self.assertEqual(status["command"]["fleetData"], "present")
         self.assertEqual(status["command"]["aliases"], "present")
 
@@ -274,7 +274,7 @@ class TestUpdateCheck(unittest.TestCase):
     def test_available_current_ahead_unknown(self):
         self.set_repo_version("0.3.0")
         self.assertEqual(self.check()["state"], "available")
-        self.set_repo_version("0.2.5")
+        self.set_repo_version("0.2.6")
         self.assertEqual(self.check()["state"], "current")
         self.set_repo_version("0.0.9")
         out = self.check()

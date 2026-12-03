@@ -71,6 +71,15 @@ the same buckets as plugin rows — an entry whose data
 records no installer (the theme: design-only) states
 that truth wherever it is offered.
 
+Updates have their sweep too (0.2.6): `somacomarchy
+update --all` brings the whole fleet current in one pass
+— the index refreshes first, every entry is graded then
+updated in index order (its own verb, the generic apply,
+or a package route run with its sweep args), the CLI
+itself runs last, and one summary ends the pass with the
+failed rows named; a row that refuses refuses in place
+and never aborts the rest.
+
 ## The TUI
 
 ```

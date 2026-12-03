@@ -428,8 +428,11 @@ def main():
               and rows["somacomarchy.conversation"]
               ["installedVersion"] is None, p.stdout[:300])
         # (3) the numbered menu: Fleet > list, Updates >
-        # check forma
-        p = env.run([], stdin="3\n5\n2\n5\n0\n")
+        # check forma. (v0.2.6 supersession: the Updates
+        # menu gained "update all (--all)" at position 2,
+        # so check forma is item 6, not 5 — the numeric
+        # path below moved with the menu it drives.)
+        p = env.run([], stdin="3\n5\n2\n6\n0\n")
         check("agree: the menu renders the same list and "
               "the same grade",
               "somacomarchy.forma" in p.stdout
