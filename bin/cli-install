@@ -14,6 +14,12 @@
 #     as `somacomarchy`, with fleet.json beside it (the CLI's
 #     fleet data source). A replaced, differing binary is backed
 #     up as <name>.bk-<YYYYmmdd-HHMMSS> first.
+#   - Since 0.2.0 the payload also carries the TUI:
+#     `somacomarchy-tui` (the launcher), `clitui.py` (the face
+#     itself) and the `keybindings/` data directory (the
+#     SOM-DOC-11058 snapshot the TUI's KEYS view renders) —
+#     same backup-first, idempotent discipline, and --remove
+#     takes them back out.
 #   - The alias block lives between its begin/end markers in
 #     ~/.bashrc (and ~/.zshrc if it already exists); nothing
 #     outside the markers is ever touched.
@@ -35,7 +41,8 @@ MODE="install"
   echo "usage: cli-install [--remove]" >&2; exit 2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-for f in somacomarchy fleet.json aliases.sh; do
+for f in somacomarchy fleet.json aliases.sh clitui.py \
+         somacomarchy-tui keybindings/global.json; do
   [ -f "$SCRIPT_DIR/$f" ] || {
     echo "ERROR: $f not found beside this script" >&2; exit 1; }
 done
@@ -69,8 +76,11 @@ except StopIteration:
     sys.exit(1)
 block = lines[b:e + 1]
 
-# ---- binary + fleet.json ----
-for name in ("somacomarchy", "fleet.json"):
+# ---- binary + fleet.json + the TUI payload ----
+PAYLOAD = ("somacomarchy", "fleet.json", "clitui.py",
+           "somacomarchy-tui")
+EXECUTABLES = ("somacomarchy", "clitui.py", "somacomarchy-tui")
+for name in PAYLOAD:
     src_f = os.path.join(src_dir, name)
     dst_f = os.path.join(bin_dir, name)
     label = tilde(dst_f)
@@ -94,8 +104,42 @@ for name in ("somacomarchy", "fleet.json"):
     else:
         shutil.copy2(src_f, dst_f)
         print(f"installed {label}")
-    if name == "somacomarchy":
+    if name in EXECUTABLES:
         os.chmod(dst_f, 0o755)
+
+# ---- the keybindings data directory (0.2.0) ----
+kb_src = os.path.join(src_dir, "keybindings")
+kb_dst = os.path.join(bin_dir, "keybindings")
+if os.path.isdir(kb_src):
+    for name in sorted(os.listdir(kb_src)):
+        if not (name.endswith(".json") or name == "README.md"):
+            continue
+        src_f = os.path.join(kb_src, name)
+        dst_f = os.path.join(kb_dst, name)
+        label = tilde(dst_f)
+        if mode == "remove":
+            if os.path.exists(dst_f):
+                os.remove(dst_f)
+                print(f"removed {label}")
+            continue
+        os.makedirs(kb_dst, exist_ok=True)
+        if os.path.exists(dst_f) and filecmp.cmp(
+                src_f, dst_f, shallow=False):
+            print(f"unchanged {label}")
+            continue
+        if os.path.exists(dst_f):
+            backup = f"{dst_f}.bk-{stamp}"
+            shutil.copy2(dst_f, backup)
+            shutil.copy2(src_f, dst_f)
+            print(f"updated {label} (backup {tilde(backup)})")
+        else:
+            shutil.copy2(src_f, dst_f)
+            print(f"installed {label}")
+    if mode == "remove":
+        try:
+            os.rmdir(kb_dst)
+        except OSError:
+            pass
 
 # ---- rc alias blocks ----
 targets = [os.path.join(home, ".bashrc")]

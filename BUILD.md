@@ -26,7 +26,7 @@ flowchart TD
   ADD["omarchy plugin add SoMaCoSF/omarchy-cli"] --> TREE["plugin tree at ~/.config/omarchy/plugins/somacomarchy.cli"]
   TREE --> PANEL["CLI panel (Status / State / Docs)"]
   PANEL -->|Install / Repair| INSTALL["bin/cli-install"]
-  INSTALL --> BIN["~/.local/bin/somacomarchy + fleet.json"]
+  INSTALL --> BIN["~/.local/bin/somacomarchy + fleet.json + the TUI payload (0.2.0)"]
   INSTALL --> RC["alias block in ~/.bashrc / ~/.zshrc"]
   BIN --> FLEET["the fleet's own verbs, per panel"]
   PANEL -->|Check / Update| CONTRACT["SOM-DOC-11016 update contract vs SoMaCoSF/omarchy-cli"]
@@ -34,11 +34,17 @@ flowchart TD
 ```
 
 ```
-manifest.json          id somacomarchy.cli, version 0.1.1
+manifest.json          id somacomarchy.cli, version 0.2.0
 Panel.qml              Status / State / Docs
 Probe.qml              bin/cli-probe on an interval
 Service.qml            headless probe owner (keepLoaded)
-bin/somacomarchy       the command — byte-identical to 11051
+bin/somacomarchy       the command (the 11051 file through
+                       0.1.x; evolved in place at 0.2.0 —
+                       see the v0.2.0 section)
+bin/somacomarchy-tui   the TUI launcher (0.2.0)
+bin/clitui.py          the TUI itself (0.2.0)
+bin/keybindings/       the SOM-DOC-11058 keybinding data,
+                       snapshotted (0.2.0)
 bin/fleet.json         the command's fleet data — a refresh of
                        the fleet index (see v0.1.1, below)
 bin/aliases.sh         the alias block source — byte-identical
@@ -158,6 +164,37 @@ container's admission, not to a file this carrier invents.
   the clone-failure fallback. v0.1.1 adds
   `TestShippedFleetData`: the shipped fleet data lists
   `somacomarchy.cli` itself, at the index's refreshed rows.
+  v0.2.0 extends the installer test: the TUI payload lands
+  beside the command and the installed launcher renders a
+  frame; `--remove` takes the TUI back out.
+- `python3 tests/test_tui.py` — the TUI suite (v0.2.0):
+  headless renders against a fake runner carrying fixture
+  command JSON (the fleet view lists every row, the detail
+  view shows the selected plugin's 11058 keymap, the keys
+  view renders both scopes, a check action invokes the verb
+  and the grade lands in the row, the self row's treatment),
+  plus end-to-end `--dump` frames against the carried
+  suite's stub HOME, where the check action runs the real
+  command against stub panel verbs.
+- `python3 tests/test_self.py` — the self-update suite
+  (v0.2.0): the self row in `list` (text and `--json`), and
+  `update cli` / `update --self` against stub verbs —
+  check → apply → install in order, one receipt, the agent
+  gate, the dry-run, the current-check no-op, and the
+  old-copy note asserted in the output.
+- `python3 tests/test_install.py` — the install suite
+  (v0.2.0): a fixture fleet with mixed states (missing,
+  installed, self, package-route) against a stub
+  `omarchy` — install-all adds only the missing
+  plugin-route entries in index order and receipts each,
+  the package-route refusal names its route (by id and by
+  suffix), the self-install is labeled, the agent gate
+  refuses once, the dry-run runs nothing. The TUI suite
+  covers the same offers from the face: per-row install
+  states, `i` / `I` invoking the command's verbs only
+  where they should, and an end-to-end `--install-all`
+  frame where exactly one add — the CLI's own — is issued
+  against the stub fleet.
 
 Tallies are recorded in the ship report for this build; the
 suites run green on the final bytes and again from a fresh
@@ -187,6 +224,212 @@ index's CLI row still reads 0.1.0 until the index itself
 is bumped; that bump is the index's own act, not this
 tree's.
 
+## v0.2.0 — the TUI, and the CLI learns to update itself
+
+Two founder orders, one release. First (2026-12-02 ~22:25
+PT, after running the CLI on his box): "lets make a
+somacomarchy worthy cli" — the command earns a real
+terminal interface. Then the catch (~22:30 PT): "there is
+no update for cli in cli — only the panels. whats the cli
+to update the cli :)" — the 11051 panel table predates the
+wrap, so the CLI had no self row and no self-update path
+from within itself. Both land here.
+
+### The harvest (REA Tier 1, ideas only)
+
+rothgar/awesome-tuis (21k stars) — the canonical TUI
+catalogue, scanned for the patterns that make a fleet TUI
+good. License: the repo carries no LICENSE file
+(NOASSERTION) — ideas only, as with any catalogue pass.
+TAKEN: the k9s spine (a resource table, Enter drills into
+detail, a log view one key away); the lazygit/lazydocker
+posture (a persistent header with the counts that matter,
+footer key hints, single-key actions); the gonzo/hwatch
+log tail (the tail is the default reading position, and it
+filters); gh-dash's data-driven detail (the detail pane
+renders from the row's own data, no second model).
+NOT-TAKEN: live polling and metrics graphs (bottom/htop's
+sampled truth — the fleet's truth is the check-on-demand
+typed state of SOM-DOC-11016, not a sampler), mouse
+support, config-file theming, widget dashboards.
+
+### The renderer call
+
+textual: not on this VM and not on the box — adopting it
+would add a Python toolchain the plugin does not otherwise
+need, and the payload would have to vendor or fetch it.
+Rejected. curses: stdlib, but its window model fights
+headless testing — every render wants a real terminal.
+Rejected. Hand-rolled: a pure render function
+(state → styled lines at a fixed width) under a thin
+termios key reader. Zero dependencies, snapshot-testable
+headless, full control of the palette. Chosen. The style
+is restraint, per brand law: dark, mono, dense; gold only
+for the selected row, the active view, and the `available`
+grade — the states that are live or want action. No
+hex-tile cosplay; legibility is the aesthetic.
+
+### The shape of the launch
+
+A sibling bin, not a verb inside the command: through
+0.1.x the command was a hash-recorded payload with a
+closed verb table, and a UI must never be a reason to
+churn it. The dispatch point therefore sits with the
+installer, which already owns placing files beside the
+command: `bin/somacomarchy-tui` (a five-line launcher)
+imports `bin/clitui.py`, and cli-install lands both —
+plus the `keybindings/` data — beside the command in
+`~/.local/bin`, under the installer's standing discipline.
+The founder runs `somacomarchy-tui`. (The same release
+does evolve the command itself — the self-update below —
+by the founder's direct order; the TUI still never links
+into it. The face/program boundary is the subprocess
+contract, not the file boundary.)
+
+### The face rule
+
+The TUI is a face, never a second logic path. It renders
+the command's own `--json` output (`list`, `check`) and
+every action it takes is an invocation of the command, so
+every action writes the command's own invocation receipt
+exactly as a typed verb does — the e2e tests watch the
+stub log fill with the check verbs and the mem receipts
+fire. The only files it reads directly are data the
+command itself reads: `fleet.json` (repo, status, note —
+display data; states and grades never come from it) and
+the command's `invocations.jsonl` (the LOG view is a
+reader of the operator's record, not a second store).
+
+Views (Alt+1..4, the tab-seat convention): **FLEET** —
+every fleet row: name, id, fleet version, installed
+version, grade, repo state, the command's own counts in
+the header. **DETAIL** — one plugin: versions, grade and
+the check's verdict, repo data, its footprint on the box
+(plugin dir, entries, bytes), and its SOM-DOC-11058
+keymap. **LOG** — the invocation tail, filterable with
+`f`. **KEYS** — the terminal twin of the container's
+shortcuts popup: this TUI's own map, the container's
+global map, then every panel's map, rendered from the
+11058 data snapshotted into `bin/keybindings/` (a byte
+copy of the workspace data, provenance noted in its
+README; refresh by re-copying). The keyboard grammar is
+11058's conventions, not a new one: Alt+<n> switches
+views, Ctrl+U runs the update check (all panels in
+FLEET, the shown panel in DETAIL), Ctrl+/ jumps to KEYS,
+`q` / Esc backs out, `r` refreshes. For agents and tests,
+`--dump <view>` renders one frame as plain text through
+the same data path and exits.
+
+### Self-update — the founder's catch, closed
+
+- `list` now renders the shipped fleet data (the
+  `fleet.json` refreshed at 0.1.1) instead of the built-in
+  table: all ten rows, each with its installed version
+  from the box's own manifests, the CLI's own row marked
+  `[self]` in text and `"self": true` in `--json` (which
+  also carries `"panel"` per row, so faces know which rows
+  the command can act on). With no fleet data at all, the
+  built-in table stands in, stated on the fleet-data line.
+  This supersedes the v0.1.1 nuance above: the CLI's row
+  is now in the printed table itself, not only in the data
+  under it.
+- The panel table gains `cli` (check `cli-update-check`,
+  apply `cli-update`, door toggle), so `check cli` grades
+  like any panel — including the nested `plugin` versions
+  in its check's JSON, which `check` now reads.
+- `update cli` — and its explicit spelling
+  `update --self` — runs the full sequence as one
+  sensitive action with one receipt: the 11016 check
+  grades; on `available`, the apply replaces the plugin
+  tree; then cli-install, resolved again from the NEW
+  tree, refreshes the installed copy (command, TUI
+  payload, keybinding data, fleet.json). A `current` or
+  `ahead` check applies nothing. The agent gate applies
+  once, at the door. And the restart truth is stated in
+  the verb's own output, never hidden: *this process is
+  the pre-update copy — the updated command is what the
+  next invocation runs* (in `--json`, the steps and the
+  note ride in the result object).
+- The TUI's fleet view shows the self row with the same
+  treatment as any other row — grade from the same check
+  path (Ctrl+U includes it), a `self` tag on the row, and
+  a DETAIL line naming the self-update spellings.
+
+The byte-identity era ends here, by the founder's order:
+`bin/somacomarchy` at 0.2.0 is sha256
+`c2f1741711ab94feddec9f280e7b5d5e9a3205f3bba0da06df0d133e75f53788`
+(the 11051 file's `d410cce1…` stands in the 0.1.0 record
+above as history). `bin/aliases.sh` is still the
+unmodified copy (`72168596…`), and `bin/fleet.json` is
+still the 0.1.1 refresh (`15c3d721…`), unchanged. The
+command's version answer moves with it: `somacomarchy
+0.2.0` — the probe's installed-vs-tree comparison keeps
+working, since both sides read the command's own answer.
+
+### Install-all — the founder's second catch
+
+Later the same night (~23:35 PT): the CLI/TUI "should be
+able to install all our plugins from cli/tui." The Fleet
+menu's install entry read the same built-in table as the
+old list; the update path beside it was already
+device-proven (the founder had updated preflight
+0.2.2 → 0.2.3 through the CLI menu that evening — fetch,
+snapshot, install, verdict, the full flow on the box).
+Install was the missing sibling. It is now fleet-driven
+like everything else at 0.2.0:
+
+- The route classification comes from the shipped data:
+  an entry is plugin-route exactly when its own `install`
+  line is an `omarchy plugin add` — the shell's route, the
+  same mechanics the manual adds use. Seat and theme
+  carry no such line; they are package-route, and they
+  are named with their route wherever installs are
+  offered, never presented as plugin-add offers. A
+  wrong-route install is a defect, and the data — not a
+  hard-coded list — is what prevents it. `list` carries
+  the classification per row (`"route"`), so every face
+  agrees.
+- `install <name|id>` resolves against the fleet data:
+  panel keys, full ids, and id suffixes all work, for any
+  plugin-route entry — not only the seven panels the
+  built-in table knew. The CLI's own entry installs like
+  any other and is labeled `[self]`: installing it is
+  installing its carrier plugin, which is how the command
+  arrived on the box in the first place. A single explicit
+  install remains the operator's named intent; the
+  never-re-add rule binds the sweep.
+- `install all` sweeps the index in order: each missing
+  plugin-route entry gets its plugin add and its own
+  invocation receipt; installed entries are stated as
+  installed and never re-added; package-route entries
+  are named and passed over. One sensitive action, gated
+  once at the door (an agent caller without
+  `--human-present` gets one refusal receipt, not eight).
+  The menu's Fleet section offers the same sweep and a
+  fleet-driven picker (missing plugin-route entries only,
+  the CLI labeled `[self]`).
+- The TUI carries the same actions: `i` installs the
+  selected row through the command's verb, `I` runs the
+  sweep, and every row shows its install state —
+  installed / not installed / package — from the plugins
+  dir and the shipped data. On a package-route row `i`
+  runs nothing and names the route; on an installed row
+  it states the fact. After any install action the TUI
+  re-reads the fleet through the command: the box is the
+  truth about what landed, not the TUI's hope.
+
+### Rendering grade
+
+Headless-tested here: the module suites render every view
+at fixed widths against fixtures, the `--dump` frames run
+end to end against stub fleets, and the plugin suite
+renders a frame from the *installed* launcher in a fake
+HOME. The interactive terminal — raw-mode key handling,
+the alternate screen, a real box's termios — is
+**UNVERIFIED** until the founder runs `somacomarchy-tui`
+on OMEN-02; that run is the acceptance, and this record
+does not claim it.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —
@@ -195,8 +438,14 @@ tree's.
   sibling panel). The verbs, the installer, and the update
   grades are suite-proven here; the panel's rendering is
   the box's to prove.
+- The TUI's interactive rendering is **UNVERIFIED** until
+  it runs on the box (see the v0.2.0 rendering grade,
+  above); its headless renders and data path are
+  suite-proven here.
 - The command's own remainders from SOM-DOC-11051 carry over
   unchanged: the GYST invocation codes are PROVISIONAL, and
   the mem receipt is optional and its absence is stated.
   (The third 0.1.0 remainder — the staging `fleet.json`
-  missing the CLI's own row — is closed by v0.1.1, above.)
+  missing the CLI's own row — is closed by v0.1.1, above;
+  and the printed table's missing CLI row, the nuance
+  v0.1.1 stated, is closed by v0.2.0's fleet-driven list.)

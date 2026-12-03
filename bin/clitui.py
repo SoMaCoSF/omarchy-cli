@@ -1,0 +1,1097 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11055 | somacomarchy.cli TUI | SoMaCoSF
+"""clitui — the terminal face of the somacomarchy command.
+
+A face, never a second logic path. Everything this program
+knows about the fleet comes from the `somacomarchy` command's
+own --json output (list / check), from the fleet.json data file
+the command itself reads, and from the SOM-DOC-11058
+keybinding data shipped beside it. Every action it takes is an
+invocation of the command, so every action writes the
+command's own invocation receipt, exactly as a typed verb does.
+
+Renderer: hand-rolled, stdlib only. The alternatives were
+weighed in BUILD.md (v0.2.0): textual is not on the box and
+would add a toolchain the plugin does not otherwise need;
+curses fights headless testing; a pure render function
+(state -> styled lines) snapshot-tests at any fixed width and
+ships with zero dependencies. The terminal layer is a thin
+termios reader under the pure renderer.
+
+Views (Alt+1..4, the tab-seat convention of SOM-DOC-11058):
+  FLEET   the fleet table: id, versions, repo state, grade
+  DETAIL  one plugin: versions, grade + verdict, repo data,
+          its footprint on the box, its 11058 keymap
+  LOG     the command's invocations.jsonl, tail-first reading
+          order, filterable (f)
+  KEYS    the keybinding maps: this TUI's own, the
+          container's global map, then every panel's map
+
+Grammar (11058 conventions): Alt+<n> switches views, Ctrl+U
+runs the update check (all panels in FLEET, the shown panel
+in DETAIL), Ctrl+/ jumps to KEYS, q / Esc backs out, r
+refreshes the fleet data. Grades are the command's typed
+states (SOM-DOC-11016): current / available / ahead /
+unknown, plus the command's own not-installed answer.
+
+Non-interactive frame: `somacomarchy-tui --dump <view>
+[--panel <name>] [--check] [--install <name>]
+[--install-all] [--width N] [--height N]
+[--filter <text>]` renders one frame as plain text and
+exits — the same data path, for agents and tests. Install
+actions (i / I in the interactive views, the dump flags
+here) run the command's own install verbs: per row, and the
+install-all sweep. Install state is shown per row —
+installed / not installed / package — the package-route
+rows (seat, theme) naming their route instead of offering
+a plugin add that would be a wrong-route defect.
+
+Env overrides (tests, embedding):
+  SOMACOMARCHY_CMD             the command to face
+                               (default: `somacomarchy`
+                               beside this file)
+  SOMACOMARCHY_KEYBINDINGS_DIR the 11058 data directory
+                               (default: keybindings/ beside
+                               this file)
+  SOMACOMARCHY_FLEET_JSON      passed through to the command;
+                               also read here for repo data
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+TUI_VERSION = "0.2.0"
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
+                           ".config", "omarchy", "plugins")
+STATE_DIR = os.path.join(
+    os.environ.get("XDG_STATE_HOME")
+    or os.path.join(os.path.expanduser("~"), ".local", "state"),
+    "omarchy", "somacomarchy-cli")
+LOG_PATH = os.path.join(STATE_DIR, "invocations.jsonl")
+
+VIEWS = ["fleet", "detail", "log", "keys"]
+VIEW_TITLES = {"fleet": "FLEET", "detail": "DETAIL",
+               "log": "LOG", "keys": "KEYS"}
+
+# The TUI's own map, stated in the KEYS view. It follows the
+# 11058 conventions rather than inventing a grammar: Alt+<n>
+# tab seats, Ctrl+U the update check, Ctrl+/ the keys view.
+TUI_KEYS = [
+    ("Alt+1..4", "Switch views: Fleet / Detail / Log / Keys"),
+    ("Up/Down or j/k", "Move the selection / scroll"),
+    ("PgUp/PgDn, g/G", "Page / jump to the ends of a view"),
+    ("Enter", "Open the selected plugin's detail"),
+    ("Ctrl+U", "Update check (all panels; the shown panel "
+               "in Detail)"),
+    ("Ctrl+/", "Go to the Keys view"),
+    ("r", "Refresh the fleet data"),
+    ("i", "Install the selected plugin (Fleet / Detail) — "
+          "the command's install verb; a package-route row "
+          "names its route instead"),
+    ("I", "Install all missing plugins (the command's "
+          "install all sweep)"),
+    ("f", "Filter the log (in the Log view)"),
+    ("q / Esc", "Back out; q on the Fleet view quits"),
+]
+
+GOLD = "gold"
+DIM = "dim"
+BOLD = "bold"
+RED = "red"
+PLAIN = "plain"
+
+ANSI = {GOLD: "\x1b[38;5;178m", DIM: "\x1b[2m", BOLD: "\x1b[1m",
+        RED: "\x1b[31m", PLAIN: ""}
+RESET = "\x1b[0m"
+
+
+# ---------------- locating the command and its data ----------
+
+def command_path():
+    env = os.environ.get("SOMACOMARCHY_CMD")
+    if env:
+        return env
+    return os.path.join(HERE, "somacomarchy")
+
+
+def keybindings_dir():
+    env = os.environ.get("SOMACOMARCHY_KEYBINDINGS_DIR")
+    if env:
+        return env
+    return os.path.join(HERE, "keybindings")
+
+
+def load_keybindings():
+    """{surface_id or 'global': {"keys": [...], "note": ...}}.
+    Missing data is a stated absence, never an exception."""
+    out = {}
+    kdir = keybindings_dir()
+    if not os.path.isdir(kdir):
+        return out
+    for name in sorted(os.listdir(kdir)):
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(kdir, name)) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or "keys" not in data:
+            continue
+        if name == "global.json":
+            surface = "global"
+        else:
+            surface = data.get("surface") or name[:-len(".json")]
+        out[surface] = data
+    return out
+
+
+def load_fleet_entries(cmd=None):
+    """The fleet.json rows, from the same candidates the
+    command reads (env, then beside the command). Data only:
+    versions, repos, statuses, notes. Fleet truth — states and
+    grades — comes from the command's --json, never from here.
+    """
+    candidates = []
+    env = os.environ.get("SOMACOMARCHY_FLEET_JSON")
+    if env:
+        candidates.append(env)
+    base = os.path.dirname(os.path.realpath(cmd or command_path()))
+    candidates.append(os.path.join(base, "fleet.json"))
+    candidates.append(os.path.join(
+        PLUGINS_DIR, "somacomarchy.manager", "fleet.seed.json"))
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                with open(path) as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    return data
+            except (OSError, ValueError):
+                continue
+    return []
+
+
+def read_invocations(limit=None):
+    """The command's invocation log, oldest first. A line that
+    does not parse is kept as raw text — the log is the
+    operator's record, the TUI does not silently drop it."""
+    rows = []
+    if not os.path.isfile(LOG_PATH):
+        return rows
+    try:
+        with open(LOG_PATH) as f:
+            lines = f.readlines()
+    except OSError:
+        return rows
+    for line in lines:
+        line = line.rstrip("\n")
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+            if isinstance(rec, dict):
+                rec["_raw"] = line
+                rows.append(rec)
+                continue
+        except ValueError:
+            pass
+        rows.append({"_raw": line})
+    if limit:
+        rows = rows[-limit:]
+    return rows
+
+
+def plugin_footprint(panel_id):
+    """What the plugin's install occupies on this box:
+    (present, top-level entries, total bytes)."""
+    pdir = os.path.join(PLUGINS_DIR, panel_id)
+    if not os.path.isdir(pdir):
+        return (False, 0, 0)
+    total = 0
+    entries = 0
+    for root, _dirs, files in os.walk(pdir):
+        if root == pdir:
+            entries = len(_dirs) + len(files)
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return (True, entries, total)
+
+
+def human_bytes(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return "%d %s" % (n, unit) if unit == "B" \
+                else "%.1f %s" % (n, unit)
+        n = n / 1024.0
+
+
+# ---------------- the command runner -------------------------
+
+class SubprocessRunner:
+    """Invokes the command with --json and parses its single
+    JSON object. Returns (obj, exit_code); obj is None when the
+    command printed no JSON (its exit code still stands)."""
+
+    def __init__(self, cmd=None, extra_flags=None):
+        self.cmd = cmd or command_path()
+        self.extra_flags = list(extra_flags or [])
+
+    def __call__(self, argv):
+        full = [sys.executable, self.cmd, "--json"] \
+            + self.extra_flags + list(argv)
+        try:
+            proc = subprocess.run(full, capture_output=True,
+                                  text=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, "spawn-failed: %s" % exc
+        obj = None
+        if proc.stdout.strip():
+            try:
+                parsed = json.loads(proc.stdout)
+                if isinstance(parsed, dict):
+                    obj = parsed
+            except ValueError:
+                obj = None
+        return obj, proc.returncode
+
+
+# ---------------- the app ------------------------------------
+
+class App:
+    def __init__(self, runner=None, fleet_entries=None,
+                 keybindings=None, invocations=None):
+        self.runner = runner or SubprocessRunner()
+        self.fleet_entries = fleet_entries
+        self.keybindings = keybindings
+        self._invocations = invocations
+        self.view = "fleet"
+        self.rows = []            # fleet rows (see refresh)
+        self.selected = 0
+        self.grades = {}          # name -> grade dict
+        self.status = ""
+        self.scroll = {"fleet": 0, "detail": 0, "log": 0,
+                       "keys": 0}
+        self.log_filter = ""
+        self.log_scrolled = False   # False = following the tail
+        self._log_tail_off = 0
+        self.filter_editing = False
+        self.edit_buffer = ""
+        self.quit = False
+        self.checked = False
+
+    # ---- data ----
+
+    def entries(self):
+        if self.fleet_entries is None:
+            cmd = getattr(self.runner, "cmd", None)
+            self.fleet_entries = load_fleet_entries(cmd)
+        return self.fleet_entries
+
+    def entry_for(self, panel_id):
+        for e in self.entries():
+            if e.get("id") == panel_id:
+                return e
+        return None
+
+    def maps(self):
+        if self.keybindings is None:
+            self.keybindings = load_keybindings()
+        return self.keybindings
+
+    def invocations(self):
+        if self._invocations is None:
+            self._invocations = read_invocations()
+        return self._invocations
+
+    def refresh(self):
+        obj, code = self.runner(["list"])
+        rows = []
+        if obj and isinstance(obj.get("panels"), list):
+            for p in obj["panels"]:
+                entry = self.entry_for(p["id"]) or {}
+                route = p.get("route") or (
+                    "plugin" if p.get("panel", True)
+                    else "package")
+                rows.append({
+                    "name": p["name"], "id": p["id"],
+                    "fleetVersion": p.get("fleetVersion"),
+                    "installedVersion": p.get("installedVersion"),
+                    "repo": p.get("repo") or entry.get("repo"),
+                    "repoState": entry.get("status"),
+                    "note": entry.get("note"),
+                    "panel": p.get("panel", True),
+                    "self": bool(p.get("self")),
+                    "route": route,
+                })
+        seen = {r["id"] for r in rows}
+        for e in self.entries():
+            if e.get("id") in seen or not e.get("id"):
+                continue
+            man = None
+            mpath = os.path.join(PLUGINS_DIR, e["id"],
+                                 "manifest.json")
+            if os.path.isfile(mpath):
+                try:
+                    with open(mpath) as f:
+                        man = json.load(f)
+                except (OSError, ValueError):
+                    man = None
+            rows.append({
+                "name": e["id"].split(".")[-1],
+                "id": e["id"],
+                "fleetVersion": e.get("version"),
+                "installedVersion":
+                    (man or {}).get("version") if man else None,
+                "repo": e.get("repo"),
+                "repoState": e.get("status"),
+                "note": e.get("note"),
+                "panel": False,
+                "self": e["id"] == "somacomarchy.cli",
+                "route": "plugin" if (e.get("install") or "")
+                         .startswith("omarchy plugin add")
+                         else "package",
+            })
+        self.rows = rows
+        if self.selected >= len(rows):
+            self.selected = max(0, len(rows) - 1)
+        if obj is None:
+            self.status = "list failed (exit %s) — fleet data " \
+                          "unavailable" % code
+        return obj is not None
+
+    def check_row(self, row):
+        """One panel's grade, from the command's check verb.
+        Returns the grade dict stored on the row."""
+        obj, code = self.runner(["check", row["name"]])
+        grade = {"state": None, "current": None, "latest": None,
+                 "verdict": None}
+        if obj:
+            if obj.get("exit") == "not-installed":
+                grade["state"] = "not installed"
+            else:
+                grade["state"] = obj.get("state") or "unknown"
+            check = obj.get("check")
+            if isinstance(check, dict):
+                grade["current"] = check.get("current")
+                grade["latest"] = check.get("latest")
+            grade["verdict"] = obj.get("verdict")
+            if obj.get("error"):
+                grade["verdict"] = obj["error"]
+        else:
+            grade["state"] = "unknown"
+            grade["verdict"] = "check failed (exit %s)" % code
+        self.grades[row["name"]] = grade
+        return grade
+
+    def check_all(self):
+        n, avail = 0, 0
+        for row in self.rows:
+            if not row["panel"]:
+                continue
+            grade = self.check_row(row)
+            n += 1
+            if grade["state"] == "available":
+                avail += 1
+        self.checked = True
+        self.status = "checked %d panel%s — %d update%s " \
+                      "available" % (
+                          n, "" if n == 1 else "s",
+                          avail, "" if avail == 1 else "s")
+        # the checks themselves were invocations; the log grew
+        self._invocations = None
+
+    def grade_of(self, row):
+        return self.grades.get(row["name"])
+
+    def install_state(self, row):
+        """installed / not installed / package — from the
+        row's route (the shipped data's classification, via
+        the command) and its installed version."""
+        if row.get("route") == "package":
+            return "package"
+        return "installed" if row.get("installedVersion") \
+            else "not installed"
+
+    def install_row(self, row):
+        """The per-row install action: the command's own
+        install verb, or a plain statement of why there is
+        nothing to run — a package-route row names its
+        route, an installed row is stated, never re-added."""
+        if row is None:
+            return
+        state = self.install_state(row)
+        if state == "package":
+            self.status = "%s is package-route — not a " \
+                          "plugin add (%s)" % (
+                              row["id"], row.get("note")
+                              or "its route is named in the "
+                                   "fleet data")
+            return
+        if state == "installed":
+            self.status = "%s is already installed — not " \
+                          "re-added" % row["name"]
+            return
+        obj, code = self.runner(["install", row["name"]])
+        if obj and obj.get("exit") == "refused":
+            self.status = "install %s refused: %s" % (
+                row["name"], obj.get("verdict") or "the "
+                "command's gate")
+        elif code == 0:
+            self.status = "installed %s%s" % (
+                row["name"], " (self)" if row.get("self")
+                else "")
+        else:
+            self.status = "install %s failed (exit %s)" % (
+                row["name"], code)
+        self._invocations = None
+        self.refresh()
+
+    def install_all(self):
+        """The sweep, through the command's `install all`:
+        states are re-read afterwards — the box, via the
+        command's list, is the truth about what landed."""
+        _obj, code = self.runner(["install", "all"])
+        self._invocations = None
+        self.refresh()
+        if code == 0:
+            self.status = "install all complete — every " \
+                          "plugin-route row present is the " \
+                          "command's own doing"
+        else:
+            self.status = "install all exited %s — rows " \
+                          "refreshed, states are the truth" \
+                          % code
+
+    def selected_row(self):
+        if not self.rows:
+            return None
+        return self.rows[self.selected]
+
+    def tally(self):
+        installed = sum(1 for r in self.rows
+                        if r["installedVersion"])
+        avail = sum(1 for r in self.rows
+                    if (self.grade_of(r) or {}).get("state")
+                    == "available")
+        parts = ["%d fleet" % len(self.rows),
+                 "%d installed" % installed]
+        if self.checked:
+            parts.append("%d update%s available"
+                         % (avail, "" if avail == 1 else "s"))
+        return " · ".join(parts)
+
+    # ---- input ----
+
+    def handle_key(self, key):
+        if self.filter_editing:
+            if key == "enter":
+                self.log_filter = self.edit_buffer
+                self.filter_editing = False
+                self.scroll["log"] = 0
+                self.log_scrolled = False  # follow the filtered tail
+            elif key == "esc":
+                self.filter_editing = False
+            elif key == "backspace":
+                self.edit_buffer = self.edit_buffer[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.edit_buffer += key
+            return
+        if key == "ctrl+/":
+            self.view = "keys"
+            return
+        if key.startswith("alt+") and key[4:].isdigit():
+            n = int(key[4:])
+            if 1 <= n <= len(VIEWS):
+                self.view = VIEWS[n - 1]
+            return
+        if key == "ctrl+u":
+            if self.view == "detail":
+                row = self.selected_row()
+                if row and row["panel"]:
+                    grade = self.check_row(row)
+                    self.checked = True
+                    self.status = "check %s: %s" % (
+                        row["name"], grade["state"])
+                    self._invocations = None
+            else:
+                self.check_all()
+            return
+        if key == "r" and self.view in ("fleet", "detail"):
+            if self.refresh():
+                self.status = "fleet data refreshed"
+            return
+        if key == "i" and self.view in ("fleet", "detail"):
+            self.install_row(self.selected_row())
+            return
+        if key == "I" and self.view in ("fleet", "detail"):
+            self.install_all()
+            return
+        if self.view == "fleet":
+            self._fleet_key(key)
+        elif self.view == "detail":
+            self._scroll_key(key, "detail")
+            if key in ("q", "esc"):
+                self.view = "fleet"
+        elif self.view == "log":
+            if key == "f":
+                self.filter_editing = True
+                self.edit_buffer = self.log_filter
+            else:
+                self._scroll_key(key, "log")
+                if key in ("q", "esc"):
+                    self.view = "fleet"
+        elif self.view == "keys":
+            self._scroll_key(key, "keys")
+            if key in ("q", "esc"):
+                self.view = "fleet"
+
+    def _fleet_key(self, key):
+        n = len(self.rows)
+        if key in ("down", "j"):
+            self.selected = min(n - 1, self.selected + 1)
+        elif key in ("up", "k"):
+            self.selected = max(0, self.selected - 1)
+        elif key == "pagedown":
+            self.selected = min(n - 1, self.selected + 10)
+        elif key == "pageup":
+            self.selected = max(0, self.selected - 10)
+        elif key == "g":
+            self.selected = 0
+        elif key == "G":
+            self.selected = max(0, n - 1)
+        elif key == "enter":
+            if self.rows:
+                self.view = "detail"
+                self.scroll["detail"] = 0
+        elif key == "q":
+            self.quit = True
+        elif key == "esc":
+            pass  # top level: Esc is a no-op by design (11058)
+
+    def _scroll_key(self, key, view):
+        if view == "log" and not self.log_scrolled:
+            # first scroll key materializes the tail offset,
+            # then the key applies on top of it
+            self.scroll["log"] = self._log_tail_off
+            self.log_scrolled = True
+        cur = self.scroll[view]
+        if key in ("down", "j"):
+            self.scroll[view] = cur + 1
+        elif key in ("up", "k"):
+            self.scroll[view] = max(0, cur - 1)
+        elif key == "pagedown":
+            self.scroll[view] = cur + 10
+        elif key == "pageup":
+            self.scroll[view] = max(0, cur - 10)
+        elif key == "g":
+            self.scroll[view] = 0
+        elif key == "G":
+            self.scroll[view] = 1 << 30  # clamped at render
+
+
+# ---------------- rendering (pure) ---------------------------
+# A frame is a list of lines; a line is a list of (text, style)
+# spans. plain() flattens a frame to text for --dump and the
+# tests; the terminal layer maps styles to ANSI.
+
+def span(text, style=PLAIN):
+    return (text, style)
+
+
+def plain(frame):
+    return ["".join(t for t, _s in line) for line in frame]
+
+
+def clip(text, width):
+    if len(text) <= width:
+        return text
+    return text[:max(0, width - 1)] + "…"
+
+
+def wrap(text, width, indent=""):
+    out = []
+    line = indent
+    for word in (text or "").split():
+        if len(line) + len(word) + 1 > width and line.strip():
+            out.append(line)
+            line = indent + word
+        else:
+            line = line + (" " if line.strip() else "") + word
+    if line.strip() or not out:
+        out.append(line)
+    return out
+
+
+def header_lines(app, width):
+    tabs = []
+    for i, v in enumerate(VIEWS, 1):
+        label = "%d %s" % (i, VIEW_TITLES[v])
+        tabs.append(span(label, GOLD if v == app.view else DIM))
+        tabs.append(span("  ", DIM))
+    left = [span("SOMACOMARCHY ", BOLD)] + tabs
+    tally = app.tally()
+    used = sum(len(t) for t, _s in left)
+    pad = max(1, width - used - len(tally))
+    line = left + [span(" " * pad, DIM), span(tally, DIM)]
+    rule = [span("─" * width, DIM)]
+    return [line, rule]
+
+
+def footer_lines(app, width):
+    if app.filter_editing:
+        return [[span("filter: ", DIM),
+                 span(app.edit_buffer + "▌", PLAIN)],
+                [span("Enter apply · Esc cancel", DIM)]]
+    hints = {
+        "fleet": "↑↓ move · Enter detail · Ctrl+U check all "
+                 "· i install · I install all · Alt+1..4 "
+                 "views · Ctrl+/ keys · q quit",
+        "detail": "Ctrl+U check this panel · i install · "
+                  "r refresh · q/Esc back · Alt+1 fleet",
+        "log": "f filter · ↑↓ scroll · q/Esc back",
+        "keys": "↑↓ scroll · q/Esc back · Alt+1 fleet",
+    }
+    lines = []
+    if app.status:
+        lines.append([span(clip(app.status, width), PLAIN)])
+    lines.append([span(clip(hints[app.view], width), DIM)])
+    return lines
+
+
+def window(lines, scroll, height):
+    """The visible slice of a scrollable line list; clamps the
+    scroll offset to the content. Returns (slice, clamped)."""
+    if height <= 0:
+        return [], 0
+    max_scroll = max(0, len(lines) - height)
+    off = min(scroll, max_scroll)
+    return lines[off:off + height], off
+
+
+def render_fleet(app, width, height):
+    lines = []
+    if not app.rows:
+        lines.append([span("no fleet data — the command's list "
+                           "returned nothing", DIM)])
+        return lines
+    hdr = "%-12s %-28s %-9s %-9s %-13s %-13s %s" % (
+        "name", "id", "fleet", "installed", "grade", "install",
+        "repo state")
+    lines.append([span(clip(hdr, width), DIM)])
+    for i, row in enumerate(app.rows):
+        grade = app.grade_of(row)
+        gtext = grade["state"] if grade else "—"
+        gstyle = {"available": GOLD, "current": PLAIN,
+                  "unknown": RED, "refused": RED}.get(gtext, DIM)
+        selected = i == app.selected
+        marker = "▸ " if selected else "  "
+        name_text = row["name"] + (" [self]" if row.get("self")
+                                   else "")
+        pre = "%-12s %-28s %-9s %-9s " % (
+            name_text, row["id"], row["fleetVersion"] or "-",
+            row["installedVersion"] or "—")
+        istate = app.install_state(row)
+        rest = " %s" % (row["repoState"] or "")
+        base = BOLD if selected else PLAIN
+        line = [span(marker, GOLD if selected else PLAIN),
+                span(pre, base),
+                span("%-13s" % gtext, gstyle),
+                span(" %-13s" % istate,
+                     PLAIN if istate == "installed" else DIM),
+                span(rest, base)]
+        flat = "".join(t for t, _s in line)
+        if len(flat) > width:
+            line = [span(clip(flat, width), base)]
+            if selected:
+                line = [span("▸ ", GOLD),
+                        span(clip(flat[2:], width - 2), base)]
+        lines.append(line)
+    view, _off = window(lines, app.selected - 2
+                        if app.selected > 2 else 0, height)
+    return view
+
+
+def render_detail(app, width):
+    row = app.selected_row()
+    if not row:
+        return [[span("no plugin selected", DIM)]]
+    lines = []
+    lines.append([span(row["id"], BOLD)])
+    lines.append([span("name      %s" % row["name"])])
+    if row.get("self"):
+        lines.append([span(
+            "self      the command's own plugin — "
+            "`somacomarchy update cli` (or update --self) "
+            "runs its check, apply, and installed-copy "
+            "refresh", GOLD)])
+    lines.append([span("fleet     %s" % (row["fleetVersion"]
+                                         or "-"))])
+    lines.append([span("installed %s" % (
+        row["installedVersion"] or "— not installed"))])
+    istate = app.install_state(row)
+    if istate == "package":
+        lines.append([span("install   package route — %s" % (
+            row.get("note") or "not a plugin add"), DIM)])
+    elif istate == "installed":
+        lines.append([span("install   installed")])
+    else:
+        lines.append([span("install   not installed — i "
+                           "installs it (omarchy plugin add)")])
+    grade = app.grade_of(row)
+    if grade:
+        lines.append([span("grade     %s" % grade["state"],
+                           GOLD if grade["state"] == "available"
+                           else PLAIN)])
+        if grade.get("current") or grade.get("latest"):
+            lines.append([span("check     %s -> %s" % (
+                grade.get("current") or "?",
+                grade.get("latest") or "?"))])
+        if grade.get("verdict"):
+            for wl in wrap("verdict   %s" % grade["verdict"],
+                           width):
+                lines.append([span(wl)])
+    else:
+        lines.append([span("grade     — (Ctrl+U checks)",
+                           DIM)])
+    if row.get("repo"):
+        lines.append([span("repo      %s" % row["repo"])])
+    if row.get("repoState"):
+        lines.append([span("repo state %s" % row["repoState"])])
+    present, entries, total = plugin_footprint(row["id"])
+    if present:
+        lines.append([span("footprint %s · %d top-level "
+                           "entries · %s" % (
+                               os.path.join(PLUGINS_DIR,
+                                            row["id"]),
+                               entries, human_bytes(total)))])
+    else:
+        lines.append([span("footprint not installed at %s"
+                           % os.path.join(PLUGINS_DIR,
+                                          row["id"]), DIM)])
+    if row.get("note"):
+        lines.append([span("")])
+        for wl in wrap(row["note"], width, indent=""):
+            lines.append([span(wl, DIM)])
+    lines.append([span("")])
+    lines.append([span("KEYS — %s (SOM-DOC-11058)" % row["id"],
+                       BOLD)])
+    kmap = app.maps().get(row["id"])
+    if kmap:
+        for e in kmap.get("keys", []):
+            lines.append([span("  %-18s %s" % (
+                e.get("key", ""), e.get("gloss", "")))])
+            if e.get("context"):
+                lines.append([span("  %-18s (%s)" % (
+                    "", e["context"]), DIM)])
+    else:
+        lines.append([span("  this surface declares no keys "
+                           "of its own", DIM)])
+    return lines
+
+
+def render_log(app, width):
+    rows = app.invocations()
+    if app.log_filter:
+        needle = app.log_filter.lower()
+        rows = [r for r in rows
+                if needle in r.get("_raw", "").lower()]
+    lines = []
+    total = len(app.invocations())
+    lines.append([span("invocations — %d of %d records%s"
+                       % (len(rows), total,
+                          " · filter %r" % app.log_filter
+                          if app.log_filter else ""), DIM)])
+    for r in rows:
+        if "uuid" not in r:
+            lines.append([span(clip(r.get("_raw", ""), width),
+                               DIM)])
+            continue
+        text = "%s  %-14s %-12s %-10s %s" % (
+            (r.get("ts") or "")[11:19] or (r.get("ts") or ""),
+            r.get("actor") or "", r.get("action") or "",
+            r.get("target") or "-",
+            r.get("exit") if r.get("exit") is not None else "")
+        if r.get("verdict"):
+            text += "  %s" % r["verdict"]
+        style = RED if r.get("exit") in ("refused",
+                                         "not-installed") else PLAIN
+        lines.append([span(clip(text, width), style)])
+    if not rows:
+        lines.append([span("no invocation records%s" % (
+            " match the filter" if app.log_filter else ""),
+            DIM)])
+    return lines
+
+
+def render_keys(app, width):
+    lines = []
+    lines.append([span("THIS TUI", BOLD)])
+    for key, gloss in TUI_KEYS:
+        lines.append([span("  %-18s %s" % (key, gloss))])
+    maps = app.maps()
+    if not maps:
+        lines.append([span("")])
+        lines.append([span("keybinding data not found at %s — "
+                           "the maps ship with SOM-DOC-11058"
+                           % keybindings_dir(), DIM)])
+        return lines
+    glob = maps.get("global")
+    if glob:
+        lines.append([span("")])
+        lines.append([span("GLOBAL — the container's map "
+                           "(SOM-DOC-11058)", BOLD)])
+        for e in glob.get("keys", []):
+            lines.append([span("  %-18s %s" % (
+                e.get("key", ""), e.get("gloss", "")))])
+    for surface in sorted(maps):
+        if surface == "global":
+            continue
+        lines.append([span("")])
+        lines.append([span(surface.upper(), BOLD)])
+        for e in maps[surface].get("keys", []):
+            text = "  %-18s %s" % (e.get("key", ""),
+                                   e.get("gloss", ""))
+            lines.append([span(clip(text, width))])
+            if e.get("context"):
+                lines.append([span("  %-18s (%s)" % (
+                    "", e["context"]), DIM)])
+    return lines
+
+
+def render(app, width, height):
+    head = header_lines(app, width)
+    foot = footer_lines(app, width)
+    body_h = max(1, height - len(head) - len(foot))
+    if app.view == "fleet":
+        body = render_fleet(app, width, body_h)
+    elif app.view == "detail":
+        all_lines = render_detail(app, width)
+        body, app.scroll["detail"] = window(
+            all_lines, app.scroll["detail"], body_h)
+    elif app.view == "log":
+        all_lines = render_log(app, width)
+        app._log_tail_off = max(0, len(all_lines) - body_h)
+        off = app.scroll["log"] if app.log_scrolled \
+            else app._log_tail_off
+        body, _ = window(all_lines, off, body_h)
+    elif app.view == "keys":
+        all_lines = render_keys(app, width)
+        body, app.scroll["keys"] = window(
+            all_lines, app.scroll["keys"], body_h)
+    else:
+        body = []
+    frame = head + body
+    while len(frame) < height - len(foot):
+        frame.append([span("")])
+    return frame + foot
+
+# ---------------- terminal layer -----------------------------
+
+def ansi_line(line, width):
+    out = []
+    used = 0
+    for text, style in line:
+        if used >= width:
+            break
+        text = text[:width - used]
+        used += len(text)
+        if style != PLAIN:
+            out.append(ANSI[style] + text + RESET)
+        else:
+            out.append(text)
+    return "".join(out)
+
+
+def read_key(fd):
+    """One symbolic key from a raw-mode fd, or None on EOF.
+    Escape sequences are disambiguated with a short wait: a
+    bare Esc arrives alone, Alt+<key> and CSI sequences arrive
+    together."""
+    import select
+    b = os.read(fd, 1)
+    if not b:
+        return None
+    if b == b"\x1b":
+        ready, _, _ = select.select([fd], [], [], 0.05)
+        if not ready:
+            return "esc"
+        b2 = os.read(fd, 1)
+        if b2 == b"[":
+            seq = b""
+            while True:
+                c = os.read(fd, 1)
+                seq += c
+                if c.isalpha() or c == b"~":
+                    break
+            table = {b"A": "up", b"B": "down", b"C": "right",
+                     b"D": "left", b"H": "home", b"F": "end",
+                     b"5~": "pageup", b"6~": "pagedown",
+                     b"Z": "shift+tab"}
+            return table.get(seq, "unknown")
+        if b2 == b"\r" or b2 == b"\n":
+            return "alt+enter"
+        ch = b2.decode("utf-8", "replace")
+        if ch.isdigit():
+            return "alt+" + ch
+        return "alt+" + ch
+    if b == b"\x15":
+        return "ctrl+u"
+    if b == b"\x1f":
+        return "ctrl+/"
+    if b in (b"\r", b"\n"):
+        return "enter"
+    if b == b"\x7f":
+        return "backspace"
+    if b == b"\x09":
+        return "tab"
+    return b.decode("utf-8", "replace")
+
+
+def run_interactive(app):
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    if not sys.stdin.isatty():
+        sys.stderr.write(
+            "somacomarchy-tui: the TUI needs a terminal; "
+            "use --dump <view> for a single frame\n")
+        return 2
+    old = termios.tcgetattr(fd)
+    out = sys.stdout
+    try:
+        tty.setraw(fd)
+        out.write("\x1b[?1049h\x1b[?25l")
+        out.flush()
+        while not app.quit:
+            import shutil
+            size = shutil.get_terminal_size((100, 30))
+            frame = render(app, size.columns, size.lines)
+            buf = ["\x1b[H"]
+            for line in frame[:size.lines]:
+                buf.append(ansi_line(line, size.columns))
+                buf.append("\x1b[K\r\n")
+            buf.append("\x1b[J")
+            out.write("".join(buf))
+            out.flush()
+            key = read_key(fd)
+            if key is None:
+                break
+            app.handle_key(key)
+    finally:
+        out.write("\x1b[?25h\x1b[?1049l")
+        out.flush()
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    return 0
+
+
+# ---------------- main ---------------------------------------
+
+def parse_dump_args(argv):
+    opts = {"view": None, "panel": None, "check": False,
+            "width": 100, "height": 40, "filter": "",
+            "install": None, "install_all": False}
+    args = list(argv)
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--dump" and i + 1 < len(args):
+            opts["view"] = args[i + 1]
+            i += 2
+        elif a == "--panel" and i + 1 < len(args):
+            opts["panel"] = args[i + 1]
+            i += 2
+        elif a == "--check":
+            opts["check"] = True
+            i += 1
+        elif a == "--install" and i + 1 < len(args):
+            opts["install"] = args[i + 1]
+            i += 2
+        elif a == "--install-all":
+            opts["install_all"] = True
+            i += 1
+        elif a == "--width" and i + 1 < len(args):
+            opts["width"] = int(args[i + 1])
+            i += 2
+        elif a == "--height" and i + 1 < len(args):
+            opts["height"] = int(args[i + 1])
+            i += 2
+        elif a == "--filter" and i + 1 < len(args):
+            opts["filter"] = args[i + 1]
+            i += 2
+        else:
+            i += 1
+    return opts
+
+
+def main(argv):
+    args = list(argv[1:])
+    if "--version" in args or (args and args[0] == "version"):
+        print("somacomarchy-tui %s" % TUI_VERSION)
+        return 0
+    if args and args[0] in ("-h", "--help", "help"):
+        print(__doc__.split("Env overrides")[0])
+        return 0
+    extra = []
+    if "--human-present" in args:
+        extra.append("--human-present")
+        args.remove("--human-present")
+    for a in list(args):
+        if a == "--actor" :
+            idx = args.index(a)
+            if idx + 1 < len(args):
+                extra += ["--actor", args[idx + 1]]
+                del args[idx:idx + 2]
+        elif a.startswith("--actor="):
+            extra.append(a)
+            args.remove(a)
+    app = App(runner=SubprocessRunner(extra_flags=extra))
+    if "--dump" in args:
+        opts = parse_dump_args(args)
+        if opts["view"] not in VIEWS:
+            sys.stderr.write("usage: --dump <%s>\n"
+                             % "|".join(VIEWS))
+            return 2
+        app.refresh()
+        if opts["panel"]:
+            for i, row in enumerate(app.rows):
+                if row["name"] == opts["panel"] \
+                        or row["id"] == opts["panel"]:
+                    app.selected = i
+                    break
+        if opts["install"]:
+            for row in app.rows:
+                if row["name"] == opts["install"] \
+                        or row["id"] == opts["install"]:
+                    app.install_row(row)
+                    break
+        if opts["install_all"]:
+            app.install_all()
+        if opts["check"]:
+            if opts["view"] == "detail":
+                row = app.selected_row()
+                if row and row["panel"]:
+                    app.check_row(row)
+                    app.checked = True
+            else:
+                app.check_all()
+        app.view = opts["view"]
+        if opts["filter"]:
+            app.log_filter = opts["filter"]
+        frame = render(app, opts["width"], opts["height"])
+        for line in plain(frame):
+            print(line)
+        return 0
+    app.refresh()
+    return run_interactive(app)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

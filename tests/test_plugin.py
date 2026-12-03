@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # Ghost Catalog: SOM-DOC-11055 | somacomarchy.cli | SoMaCoSF
 """Plugin tests for somacomarchy.cli (SOM-DOC-11055): the
-manifest shape, the byte-identical command payload, cli-install
-into a fake HOME (the command lands and runs `list` against
-stubs, the re-run is idempotent, --remove restores), the probe
-and state verbs, the Docs seat, and the update-check grades —
+manifest shape, the command payload (the 11051 file through
+0.1.x; evolved in place at 0.2.0 — fleet-driven list and
+self-update), cli-install into a fake HOME (the command and
+the TUI payload land and run against stubs, the re-run is
+idempotent, --remove restores), the probe and state verbs,
+the Docs seat, and the update-check grades —
 including the fixed authority rule (the fresh clone grades;
 the fetch is advisory) with the stale-fetch fixture from the
 founder's device case.
@@ -50,7 +52,7 @@ class TestManifestShape(unittest.TestCase):
         with open(os.path.join(TREE, "manifest.json")) as fh:
             manifest = json.load(fh)
         self.assertEqual(manifest["id"], "somacomarchy.cli")
-        self.assertEqual(manifest["version"], "0.1.1")
+        self.assertEqual(manifest["version"], "0.2.0")
         self.assertEqual(manifest["schemaVersion"], 1)
         self.assertTrue(manifest["keepLoaded"])
         self.assertIn("panel", manifest["kinds"])
@@ -59,19 +61,25 @@ class TestManifestShape(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(TREE, entry)),
                             entry)
 
-    def test_command_payload_is_the_11051_file(self):
-        # The command ships byte-identical to SOM-DOC-11051;
-        # its own header and version answer are the in-tree
-        # witnesses (the build record carries the sha256).
+    def test_command_payload_provenance_and_version(self):
+        # Through 0.1.x the command shipped byte-identical to
+        # SOM-DOC-11051 (sha256 in the build record). At 0.2.0
+        # the founder's catch ("there is no update for cli in
+        # cli") evolved it in place: fleet-driven list, the
+        # cli panel row, self-update. The 11051 header stays
+        # as its provenance; the version answer is the
+        # in-tree witness of the new state.
         with open(COMMAND, encoding="utf-8") as fh:
             head = fh.read(2000)
         self.assertIn("SOM-DOC-11051", head)
         rc, out, _ = run([sys.executable, COMMAND, "--version"],
                          base_env())
         self.assertEqual(rc, 0)
-        self.assertEqual(out.strip(), "somacomarchy 0.1.0")
+        self.assertEqual(out.strip(), "somacomarchy 0.2.0")
         # the installer's payload sits beside it, as it requires
-        for name in ("fleet.json", "aliases.sh", "cli-install"):
+        for name in ("fleet.json", "aliases.sh", "cli-install",
+                     "clitui.py", "somacomarchy-tui",
+                     os.path.join("keybindings", "global.json")):
             self.assertTrue(os.path.isfile(os.path.join(BIN, name)),
                             name)
 
@@ -127,6 +135,18 @@ class TestCliInstall(FakeHomeCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("conversation", out)
         self.assertIn("somacomarchy.removeyourdata", out)
+        # the TUI payload lands beside the command (0.2.0) and
+        # the installed launcher renders a frame
+        tui_bin = os.path.join(self.bindir, "somacomarchy-tui")
+        self.assertTrue(os.access(tui_bin, os.X_OK))
+        self.assertTrue(os.path.isfile(
+            os.path.join(self.bindir, "clitui.py")))
+        self.assertTrue(os.path.isfile(os.path.join(
+            self.bindir, "keybindings", "global.json")))
+        rc, out, err = run([tui_bin, "--dump", "fleet"], env)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("FLEET", out)
+        self.assertIn("somacomarchy.cli", out)
 
     def test_idempotent_rerun_and_remove_restores(self):
         self.install()
@@ -144,6 +164,10 @@ class TestCliInstall(FakeHomeCase):
                              "# my bashrc\nexport EDITOR=vim\n")
         self.assertFalse(os.path.exists(
             os.path.join(self.bindir, "somacomarchy")))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.bindir, "somacomarchy-tui")))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.bindir, "keybindings")))
 
 
 class TestProbeAndState(FakeHomeCase):
@@ -158,7 +182,7 @@ class TestProbeAndState(FakeHomeCase):
         self.assertEqual(status["plugin"]["id"], "somacomarchy.cli")
         self.assertEqual(status["command"]["state"], "absent")
         self.assertIsNone(status["command"]["installedVersion"])
-        self.assertEqual(status["command"]["treeVersion"], "0.1.0")
+        self.assertEqual(status["command"]["treeVersion"], "0.2.0")
         self.assertEqual(status["settings"]["activeTab"], "status")
 
     def test_installed_command_reads_current(self):
@@ -166,7 +190,7 @@ class TestProbeAndState(FakeHomeCase):
         status = self.probe()
         self.assertEqual(status["command"]["state"], "current")
         self.assertEqual(status["command"]["installedVersion"],
-                         "0.1.0")
+                         "0.2.0")
         self.assertEqual(status["command"]["fleetData"], "present")
         self.assertEqual(status["command"]["aliases"], "present")
 
@@ -246,9 +270,9 @@ class TestUpdateCheck(unittest.TestCase):
         return json.loads(out)
 
     def test_available_current_ahead_unknown(self):
-        self.set_repo_version("0.2.0")
+        self.set_repo_version("0.3.0")
         self.assertEqual(self.check()["state"], "available")
-        self.set_repo_version("0.1.1")
+        self.set_repo_version("0.2.0")
         self.assertEqual(self.check()["state"], "current")
         self.set_repo_version("0.0.9")
         out = self.check()
@@ -263,30 +287,30 @@ class TestUpdateCheck(unittest.TestCase):
         # The founder's device case (2026-12-02): the fetch
         # lags behind a fresh push; the clone fetched in the
         # same run reads the new release and grades.
-        self.set_repo_version("0.2.0")
+        self.set_repo_version("0.3.0")
         out = self.check(raw=self.raw_file("0.1.0"))
         self.assertEqual(out["state"], "available")
         self.assertTrue(out["plugin"]["updateAvailable"])
-        self.assertEqual(out["plugin"]["latest"], "0.2.0")
+        self.assertEqual(out["plugin"]["latest"], "0.3.0")
         self.assertEqual(
             out["components"][0]["upstream"]["source"], "clone")
         reason = out["plugin"]["reason"]
         self.assertIn("0.1.0", reason)
-        self.assertIn("0.2.0", reason)
+        self.assertIn("0.3.0", reason)
         self.assertIn("never a veto", reason)
 
     def test_inflated_fetch_cannot_outgrade_clone(self):
-        self.set_repo_version("0.2.0")
+        self.set_repo_version("0.3.0")
         out = self.check(raw=self.raw_file("9.9.9"))
         self.assertEqual(out["state"], "available")
-        self.assertEqual(out["plugin"]["latest"], "0.2.0")
+        self.assertEqual(out["plugin"]["latest"], "0.3.0")
         self.assertIn("9.9.9", out["plugin"]["reason"])
 
     def test_clone_failure_grades_from_fetch_failure_stated(self):
         out = self.check(repo=os.path.join(self.tmp, "nope"),
-                         raw=self.raw_file("0.2.0"))
+                         raw=self.raw_file("0.3.0"))
         self.assertEqual(out["state"], "available")
-        self.assertEqual(out["plugin"]["latest"], "0.2.0")
+        self.assertEqual(out["plugin"]["latest"], "0.3.0")
         upstream = out["components"][0]["upstream"]
         self.assertEqual(upstream["source"], "manifest")
         self.assertEqual(upstream["graded"], "fallback")

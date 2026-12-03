@@ -47,7 +47,13 @@ Usage:
   somacomarchy close <panel>        same toggle, named honestly
   somacomarchy check [panel|all]    typed update state(s)
   somacomarchy update <panel>       run the panel's apply verb
+  somacomarchy update --self        update the CLI itself:
+                                    check, apply, refresh the
+                                    installed copy (see below)
   somacomarchy install <panel>      omarchy plugin add <repo>
+  somacomarchy install all          every plugin-route fleet
+                                    entry not yet installed,
+                                    added in index order
   somacomarchy refresh              manager-fetch (fleet index)
   somacomarchy serve <start|stop|status>     Tessera serve
   somacomarchy ryd-serve <start|stop|status|restart>
@@ -55,12 +61,42 @@ Usage:
   somacomarchy preflight [args]     run the preflight checks
   somacomarchy doctor               preflight, if installed
   somacomarchy mem <tail|search|stats> [args]
-  somacomarchy list                 fleet table + name map
+  somacomarchy list                 the fleet table, rendered
+                                    from the shipped fleet data
+                                    (fleet.json), the CLI's own
+                                    row marked [self]
 Global flags: --json, --dry-run, --actor <who>,
               --human-present (sensitive actions, agent callers)
 Panels: conversation tessera ryd forma mem manager preflight
+        cli (the command's own plugin — it checks and updates
+        like any other panel, and `update --self` is its
+        explicit spelling)
         (seat and theme are fleet rows without a panel door;
         `list` shows their state.)
+
+Self-update (the founder's catch, 2026-12-02: "there is no
+update for cli in cli"): the CLI is a fleet row like any
+other. `update cli` / `update --self` runs the full sequence
+against its own plugin — the 11016 check (cli-update-check),
+the apply (cli-update), then cli-install to refresh the
+installed copy in ~/.local/bin — receipted as one sensitive
+action. The process running the sequence is the pre-update
+copy; the verb says so, and the updated command is what the
+next invocation runs.
+
+Install (the founder's second catch, 2026-12-02: the CLI/TUI
+"should be able to install all our plugins from cli/tui"):
+installs are driven by the shipped fleet data, like list.
+Any plugin-route entry installs by short name or full id —
+the CLI's own entry included, labeled [self]: installing it
+is installing its carrier plugin, which is how the command
+arrived on the box in the first place. `install all` sweeps
+the index in order: missing plugin-route entries are added
+and receipted each; installed entries are stated, never
+re-added. The seat and theme entries are package-route —
+their route is named wherever installs are offered, and
+they are never plugin-add offers; a wrong-route install is
+a defect.
 """
 
 import hashlib
@@ -70,7 +106,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -131,9 +167,20 @@ PANELS = {
         "check": "preflight-update-check",
         "update": "preflight-update",
     },
+    "cli": {
+        "id": "somacomarchy.cli", "name": "CLI",
+        "door": "toggle",
+        "check": "cli-update-check",
+        "update": "cli-update",
+        # The command's own plugin. `update cli` does not run
+        # the bare apply verb: it runs the full self-update
+        # sequence (check -> apply -> cli-install refresh) in
+        # act_update_self.
+        "self": True,
+    },
 }
 PANEL_ORDER = ["conversation", "tessera", "ryd", "forma", "mem",
-               "manager", "preflight"]
+               "manager", "preflight", "cli"]
 # Fleet rows with no panel door (fleet.json: repo null).
 DOORLESS = {
     "seat": {"id": "somacomarchy.imbue-seat", "name": "Imbue Seat",
@@ -396,7 +443,15 @@ commands:
   open <panel>      close <panel>     summon / toggle a panel
   check [panel|all]                   typed update state(s)
   update <panel>                      run the panel's apply verb
-  install <panel>                     omarchy plugin add <repo>
+  update --self                       update the CLI itself:
+                                      check, apply, refresh the
+                                      installed copy
+  install <panel|id>                  omarchy plugin add <repo>
+  install all                         add every plugin-route
+                                      fleet entry not yet
+                                      installed, in index order;
+                                      package-route entries are
+                                      named, never offered
   refresh                             manager-fetch (fleet index)
   serve <start|stop|status>           Tessera serve control
   ryd-serve <start|stop|status|restart>
@@ -404,8 +459,10 @@ commands:
   preflight [args]                    run the preflight checks
   doctor                              preflight, if installed
   mem <tail|search|stats> [args]      memory store verbs
-  list                                fleet table + name map
-panels: conversation tessera ryd forma mem manager preflight
+  list                                the fleet table, from the
+                                      shipped fleet data; the
+                                      CLI's own row marked [self]
+panels: conversation tessera ryd forma mem manager preflight cli
         seat theme (fleet rows without a panel door)
 """
 
@@ -450,6 +507,12 @@ def act_check_one(ctx, key):
         if isinstance(parsed, dict):
             state = parsed.get("state")
             cur, lat = parsed.get("current"), parsed.get("latest")
+            if cur is None and isinstance(parsed.get("plugin"),
+                                          dict):
+                # the cli plugin's own check nests its versions
+                # under "plugin" (updatelib's shape)
+                cur = parsed["plugin"].get("current")
+                lat = parsed["plugin"].get("latest")
             summary = "%s: %s" % (key, state)
             if cur or lat:
                 summary += " (%s -> %s)" % (cur or "?", lat or "?")
@@ -498,6 +561,8 @@ def act_check(ctx, name):
 
 def act_update(ctx, key):
     p = PANELS[key]
+    if p.get("self"):
+        return act_update_self(ctx)
     if not installed_manifest(p["id"]):
         return not_installed(ctx, "update", key)
     verb = bin_path(p["id"], p["update"])
@@ -513,11 +578,209 @@ def act_update(ctx, key):
     return run_action(ctx, "update", key, argv, SENSITIVE)
 
 
-def act_install(ctx, key):
-    p = PANELS[key]
-    entry = fleet_entry(p["id"])
+SELF_NOTE = ("this process is the pre-update copy — the "
+             "updated command is what the next invocation runs")
+
+
+def act_update_self(ctx):
+    """`update cli` / `update --self`: the CLI updates itself
+    like any fleet row, as one sensitive action with one
+    receipt: the 11016 check (cli-update-check) grades; when
+    it says available, the apply (cli-update) replaces the
+    plugin tree; then cli-install — resolved again from the
+    NEW tree — refreshes the installed copy in ~/.local/bin.
+    The restart truth is stated, never hidden: the process
+    running this sequence is the old copy (SELF_NOTE)."""
+    pid = PANELS["cli"]["id"]
+    if ctx.actor.startswith("agent") and not ctx.human_present:
+        verdict = ("refused: sensitive action requires human "
+                   "presence (--human-present)")
+        if not ctx.json:
+            print("REFUSED update cli — %s" % verdict)
+        emit(ctx, "update", "cli", [], "refused", verdict)
+        return EXIT_REFUSED
+    if not installed_manifest(pid):
+        return not_installed(ctx, "update", "cli")
+    check_bin = bin_path(pid, "cli-update-check")
+    apply_bin = bin_path(pid, "cli-update")
+    if not check_bin or not apply_bin:
+        msg = ("%s is missing its cli-update-check / cli-update "
+               "bin — no self-update path exists" % pid)
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "update", "cli", [], "no-verb", None,
+             extra={"error": msg} if ctx.json else None)
+        return 1
+    steps = [{"step": "check", "argv": [check_bin]},
+             {"step": "apply", "argv": [apply_bin]},
+             {"step": "install", "argv": ["cli-install"]}]
+    if ctx.dry_run:
+        if not ctx.json:
+            for s in steps:
+                print("$ %s   [dry-run]" % " ".join(s["argv"]))
+        emit(ctx, "update", "cli",
+             [s["argv"] for s in steps], "dry-run", None)
+        return 0
+
+    def run_step(argv, capture):
+        if not ctx.json:
+            print("$ %s" % " ".join(argv))
+        if capture:
+            proc = subprocess.run(argv, capture_output=True,
+                                  text=True)
+            if proc.stderr:
+                sys.stderr.write(proc.stderr)
+            return proc
+        return subprocess.run(argv)
+
+    # 1 — the check grades (its JSON: state at top level,
+    # current/latest under "plugin", per updatelib).
+    proc = run_step([check_bin], capture=True)
+    state, cur, lat = None, None, None
+    try:
+        parsed = json.loads(proc.stdout)
+        if isinstance(parsed, dict):
+            state = parsed.get("state")
+            plugin = parsed.get("plugin") or {}
+            cur = plugin.get("current")
+            lat = plugin.get("latest")
+    except ValueError:
+        parsed = None
+    steps[0].update({"state": state, "current": cur,
+                     "latest": lat, "exit": proc.returncode})
+    if state != "available":
+        verdict = ("self-update: check state %s (%s -> %s) — "
+                   "nothing to apply"
+                   % (state, cur or "?", lat or "?"))
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "update", "cli", [check_bin],
+             proc.returncode, verdict,
+             extra={"steps": steps} if ctx.json else None)
+        return 0 if state in ("current", "ahead") else 1
+    # 2 — the apply replaces the plugin tree.
+    proc = run_step([apply_bin], capture=ctx.json)
+    steps[1]["exit"] = proc.returncode
+    if proc.returncode != 0:
+        verdict = ("self-update: apply failed (exit %s) — the "
+                   "installed copy was not refreshed"
+                   % proc.returncode)
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "update", "cli", [check_bin, apply_bin],
+             proc.returncode, verdict,
+             extra={"steps": steps} if ctx.json else None)
+        return proc.returncode
+    # 3 — cli-install, resolved from the NEW tree, refreshes
+    # the installed copy (command + payload + keybindings).
+    install_bin = bin_path(pid, "cli-install")
+    if not install_bin:
+        verdict = ("self-update: the updated tree carries no "
+                   "cli-install — the installed copy was not "
+                   "refreshed")
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "update", "cli", [check_bin, apply_bin], 1,
+             verdict, extra={"steps": steps} if ctx.json
+             else None)
+        return 1
+    steps[2]["argv"] = [install_bin]
+    proc = run_step([install_bin], capture=ctx.json)
+    steps[2]["exit"] = proc.returncode
+    if proc.returncode != 0:
+        verdict = ("self-update: cli-install failed (exit %s) "
+                   "— the plugin updated, the installed copy "
+                   "did not" % proc.returncode)
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "update", "cli",
+             [check_bin, apply_bin, install_bin],
+             proc.returncode, verdict,
+             extra={"steps": steps} if ctx.json else None)
+        return proc.returncode
+    verdict = ("verdict: self-update complete — %s -> %s "
+               "applied and the installed copy refreshed; %s"
+               % (cur or "?", lat or "?", SELF_NOTE))
+    if not ctx.json:
+        print("note: %s" % SELF_NOTE)
+    emit(ctx, "update", "cli",
+         [check_bin, apply_bin, install_bin], 0, verdict,
+         extra={"steps": steps, "note": SELF_NOTE}
+         if ctx.json else None)
+    return 0
+
+
+def entry_route(entry):
+    """'plugin' when the fleet entry's own install line is an
+    `omarchy plugin add` — the shell's route, the same one the
+    manual adds use. Anything else is 'package': the entry
+    arrives by another route (seat's installer package,
+    theme's design-only state) and is never a plugin-add
+    offer. A wrong-route install is a defect, so the route
+    comes from the shipped data, never from a guess."""
+    inst = (entry or {}).get("install") or ""
+    if inst.startswith("omarchy plugin add"):
+        return "plugin"
+    return "package"
+
+
+def act_install(ctx, name):
+    """install <panel|id|all>, driven by the shipped fleet
+    data: any fleet entry whose route is a plugin add can be
+    installed by short name or full id — the CLI's own entry
+    included, labeled self. Package-route entries refuse
+    with their route named. `install all` is the sweep
+    (act_install_all). A single explicit install is the
+    operator's named intent and runs the add as asked."""
+    if name == "all":
+        return act_install_all(ctx)
+    pid = key = None
+    if name in PANELS:
+        key, pid = name, PANELS[name]["id"]
+    elif name in DOORLESS:
+        key, pid = name, DOORLESS[name]["id"]
+    else:
+        for k in PANEL_ORDER:
+            if PANELS[k]["id"] == name:
+                key, pid = k, name
+        if pid is None:
+            for k, p in DOORLESS.items():
+                if p["id"] == name:
+                    key, pid = k, name
+        if pid is None:
+            fleet, _src = load_fleet()
+            for e in fleet:
+                eid = e.get("id")
+                if eid and (eid == name
+                            or eid.split(".")[-1] == name):
+                    key, pid = name, eid
+                    break
+    if pid is None:
+        msg = "unknown install target: %s" % name
+        print(msg, file=sys.stderr)
+        usage(sys.stderr)
+        emit(ctx, "install", name, [], "unknown-panel", None,
+             extra={"error": msg} if ctx.json else None)
+        return 2
+    entry = fleet_entry(pid)
+    route = "plugin" if key in PANELS else entry_route(entry)
+    if route != "plugin":
+        note = None
+        for p in DOORLESS.values():
+            if p["id"] == pid:
+                note = p["note"]
+        msg = ("%s is not a plugin-add install — its route "
+               "is package: %s"
+               % (pid, note or "the fleet data carries no "
+                        "plugin-add line for it"))
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "install", key, [], "package-route", None,
+             extra={"error": msg, "route": "package"}
+             if ctx.json else None)
+        return 1
     if not entry or not entry.get("repo"):
-        msg = "%s has no fleet repo to install from" % p["id"]
+        msg = "%s has no fleet repo to install from" % pid
         if not ctx.json:
             print(msg)
         emit(ctx, "install", key, [], "no-repo", None,
@@ -525,10 +788,95 @@ def act_install(ctx, key):
         return 1
     argv = ["omarchy", "plugin", "add", entry["repo"], "--enable"]
     code = run_action(ctx, "install", key, argv, SENSITIVE)
-    note = entry.get("note")
-    if note and not ctx.json and code == 0:
-        print("note: %s" % note)
+    if not ctx.json and code == 0:
+        if pid == PANELS["cli"]["id"]:
+            print("note: somacomarchy.cli is the CLI's own "
+                  "carrier plugin [self] — this is how the "
+                  "command itself arrived on the box")
+        note = entry.get("note")
+        if note:
+            print("note: %s" % note)
     return code
+
+
+def act_install_all(ctx):
+    """install all: every plugin-route fleet entry not yet
+    installed gets its plugin add, in index order, each one
+    receipted. Already-installed entries are stated as
+    installed, never re-added; package-route entries are
+    named with their route, never offered. One sensitive
+    action, gated once at the door."""
+    if ctx.actor.startswith("agent") and not ctx.human_present:
+        verdict = ("refused: sensitive action requires human "
+                   "presence (--human-present)")
+        if not ctx.json:
+            print("REFUSED install all — %s" % verdict)
+        emit(ctx, "install", "all", [], "refused", verdict)
+        return EXIT_REFUSED
+    fleet, _src = load_fleet()
+    if not fleet:
+        msg = "no fleet data — nothing to install from"
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "install", "all", [], "no-data", None,
+             extra={"error": msg} if ctx.json else None)
+        return 1
+    by_id = {}
+    for k in PANEL_ORDER:
+        by_id[PANELS[k]["id"]] = k
+    for k, p in DOORLESS.items():
+        by_id[p["id"]] = k
+    notes = {p["id"]: p["note"] for p in DOORLESS.values()}
+    added, skipped, packaged, failed = [], [], [], []
+    for e in fleet:
+        pid = e.get("id")
+        if not pid:
+            continue
+        key = by_id.get(pid) or pid.split(".")[-1]
+        if entry_route(e) != "plugin":
+            packaged.append(pid)
+            if not ctx.json:
+                print("%s: package route — not a plugin add "
+                      "(%s)" % (key, notes.get(
+                          pid, "no plugin-add line in the "
+                          "fleet data")))
+            continue
+        if installed_manifest(pid):
+            skipped.append(pid)
+            if not ctx.json:
+                print("%s: already installed" % key)
+            continue
+        argv = ["omarchy", "plugin", "add", e["repo"],
+                "--enable"]
+        if ctx.dry_run:
+            if not ctx.json:
+                print("$ %s   [dry-run]" % " ".join(argv))
+            emit(ctx, "install", key, argv, "dry-run", None)
+            added.append(pid)
+            continue
+        if ctx.json:
+            proc = subprocess.run(argv, capture_output=True,
+                                  text=True)
+            if proc.stderr:
+                sys.stderr.write(proc.stderr)
+            out = proc.stdout
+        else:
+            print("$ %s" % " ".join(argv))
+            proc = subprocess.run(argv)
+            out = ""
+        verdict = None
+        for line in out.splitlines():
+            if line.startswith("verdict:"):
+                verdict = line.strip()
+        emit(ctx, "install", key, argv, proc.returncode,
+             verdict)
+        (added if proc.returncode == 0 else failed).append(pid)
+    if not ctx.json:
+        print("install all: %d added, %d already installed, "
+              "%d package-route, %d failed"
+              % (len(added), len(skipped), len(packaged),
+                 len(failed)))
+    return 0 if not failed else 1
 
 
 def act_refresh(ctx):
@@ -588,32 +936,65 @@ def act_mem(ctx, sub, extra_args):
 
 
 def act_list(ctx):
+    """The fleet table, rendered from the shipped fleet data
+    (fleet.json — the same file `install` reads its repos
+    from), so every fleet row appears, the CLI's own included
+    and marked self. Installed versions come from the box's
+    own manifests. With no fleet data at all, the built-in
+    table stands in (stated on the fleet-data line)."""
     fleet, src = load_fleet()
-    versions = {e.get("id"): e.get("version") for e in fleet}
-    if not ctx.json:
-        print("%-12s %-28s %-10s %-10s %s"
-              % ("name", "id", "fleet", "installed", "repo"))
+    by_id = {}
+    for key in PANEL_ORDER:
+        by_id[PANELS[key]["id"]] = key
+    for key, p in DOORLESS.items():
+        by_id[p["id"]] = key
+    rows = []
+    if fleet:
+        for e in fleet:
+            pid = e.get("id")
+            if not pid:
+                continue
+            man = installed_manifest(pid)
+            key = by_id.get(pid)
+            rows.append({
+                "name": key or pid.split(".")[-1],
+                "id": pid,
+                "fleetVersion": e.get("version"),
+                "installedVersion":
+                    (man or {}).get("version") if man else None,
+                "repo": e.get("repo"),
+                "self": pid == "somacomarchy.cli",
+                "panel": key in PANELS,
+                "route": entry_route(e),
+            })
+    else:
         for key in PANEL_ORDER:
             p = PANELS[key]
             man = installed_manifest(p["id"])
-            entry = fleet_entry(p["id"])
-            print("%-12s %-28s %-10s %-10s %s" % (
-                key, p["id"], versions.get(p["id"]) or "-",
-                (man or {}).get("version", "—") if man else "—",
-                (entry or {}).get("repo") or "-"))
+            rows.append({
+                "name": key, "id": p["id"], "fleetVersion": None,
+                "installedVersion":
+                    (man or {}).get("version") if man else None,
+                "repo": None, "self": bool(p.get("self")),
+                "panel": True, "route": "plugin"})
         for key, p in DOORLESS.items():
+            rows.append({
+                "name": key, "id": p["id"], "fleetVersion": None,
+                "installedVersion": None, "repo": None,
+                "self": False, "panel": False,
+                "route": "package"})
+    if not ctx.json:
+        print("%-12s %-28s %-10s %-10s %s"
+              % ("name", "id", "fleet", "installed", "repo"))
+        notes = {p["id"]: p["note"] for p in DOORLESS.values()}
+        for r in rows:
+            tail = r["repo"] or notes.get(r["id"]) or "-"
+            if r["self"]:
+                tail += "  [self]"
             print("%-12s %-28s %-10s %-10s %s" % (
-                key, p["id"], versions.get(p["id"]) or "-", "—",
-                p["note"]))
+                r["name"], r["id"], r["fleetVersion"] or "-",
+                r["installedVersion"] or "—", tail))
         print("fleet data: %s" % (src or "unavailable"))
-    rows = []
-    for key in PANEL_ORDER:
-        p = PANELS[key]
-        man = installed_manifest(p["id"])
-        rows.append({"name": key, "id": p["id"],
-                     "fleetVersion": versions.get(p["id"]),
-                     "installedVersion":
-                         (man or {}).get("version") if man else None})
     emit(ctx, "list", None, [], 0, None,
          extra={"panels": rows} if ctx.json else None)
     return 0
@@ -682,6 +1063,8 @@ def menu(ctx):
                                     "refresh"),
                                    ("run preflight", "preflight"),
                                    ("install a plugin", "install"),
+                                   ("install all missing "
+                                    "plugins", "install-all"),
                                    ("list the fleet", "list")])
             if sub == "refresh":
                 act_refresh(ctx)
@@ -689,19 +1072,31 @@ def menu(ctx):
                 act_preflight(ctx, [])
             elif sub == "list":
                 act_list(ctx)
+            elif sub == "install-all":
+                act_install_all(ctx)
             elif sub == "install":
-                missing = [k for k in PANEL_ORDER
-                           if not installed_manifest(PANELS[k]["id"])
-                           and (fleet_entry(PANELS[k]["id"]) or {})
-                           .get("repo")]
-                if not missing:
+                fleet, _src = load_fleet()
+                by_id = {}
+                for k in PANEL_ORDER:
+                    by_id[PANELS[k]["id"]] = k
+                offers = []
+                for e in fleet:
+                    pid = e.get("id")
+                    if not pid or entry_route(e) != "plugin":
+                        continue
+                    if installed_manifest(pid):
+                        continue
+                    label = by_id.get(pid) \
+                        or pid.split(".")[-1]
+                    if pid == PANELS["cli"]["id"]:
+                        label += " [self]"
+                    offers.append((label, pid))
+                if not offers:
                     print("nothing installable is missing")
                 else:
-                    key = _pick("Install:",
-                                [(PANELS[k]["name"], k)
-                                 for k in missing])
-                    if key:
-                        act_install(ctx, key)
+                    pid = _pick("Install:", offers)
+                    if pid:
+                        act_install(ctx, pid)
         elif raw == "4":
             sub = _pick("Services:",
                         [("Tessera serve status", "tessera:status"),
@@ -795,6 +1190,8 @@ def main(argv):
             usage(sys.stderr)
             return 2
         return act_check(ctx, rest[0] if rest else "all")
+    if cmd == "update" and rest == ["--self"]:
+        return act_update_self(ctx)
     if cmd == "update":
         key = need_panel(cmd)
         if key is None or key == "usage-error":
@@ -803,12 +1200,10 @@ def main(argv):
             return 1
         return act_update(ctx, key)
     if cmd == "install":
-        key = need_panel(cmd)
-        if key is None or key == "usage-error":
+        if len(rest) != 1:
+            usage(sys.stderr)
             return 2
-        if key == "doorless":
-            return 1
-        return act_install(ctx, key)
+        return act_install(ctx, rest[0])
     if cmd == "refresh":
         return act_refresh(ctx)
     if cmd == "serve":
