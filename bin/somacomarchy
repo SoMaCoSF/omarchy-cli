@@ -173,6 +173,31 @@ the last update (shell restart owed)". No record, no
 claim — a plugin whose state carries nothing gains
 nothing.
 
+The trusted-verdict gap (v0.2.9, the founder's sixth
+catch, 2026-12-03 ~04:58 PT — his own box run of the
+pass): a plugin's update verb can refuse in words and
+exit 0, and the pass believed the exit code. The
+manager's verb read its own stale fetched index (a copy
+nothing in the pass refreshes), refused on the
+disagreement its check found there — "verdict: failed
+at step check: fleet.json claims 0.1.1 but the repo's
+manifest reads 0.1.4 — refusing to install on a
+disagreement" — and the pass printed "manager: updated
+0.1.2 -> 0.1.4" over a tree that never moved. Now the
+pass reads the verb's verdict (captured, echoed, scanned
+for a failed/refused line) and verifies the tree: a
+verb that refused, failed, or exited 0 over an unmoved
+tree falls back to the generic apply, and the row names
+the verb's refusal beside the outcome. The same run's
+sibling: a check verb that predates its plugin's branch
+declaration grades the default branch, and its "ahead"
+is no longer taken at face value for a branch-declaring
+panel — the clone grades the declared branch and
+governs. And install, the one fleet-data act that never
+refreshed, refreshes first, so a target the shipped
+snapshot predates resolves instead of refusing as
+unknown.
+
 Forma lanes (v0.2.8, the founder's sixth catch,
 2026-12-03 ~03:32 PT: "the cli needs to launch
 somacomarchy forma --blender or --geometry"): the forma
@@ -211,7 +236,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.8"
+VERSION = "0.2.9"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -1499,6 +1524,15 @@ def act_check_one(ctx, key):
                               text=True)
         out = proc.stdout
         state, check = _grade_from_verb_output(key, out)
+        if state == "ahead" and declared_branch(key):
+            # The _grade_panel rule, on the check surface:
+            # a pre-branch verb's "ahead" grades the default
+            # branch, not the declared one — the clone's
+            # grade along the declared branch governs when
+            # it can grade (v0.2.9).
+            grade = clone_grade(key, CLONE_BASIS_UNGRADED)
+            if grade["state"] is not None:
+                return emit_clone_grade(ctx, key, grade)
         if state is not None:
             # The running-build half check can know (v0.2.7):
             # a current install whose own state records an
@@ -1577,9 +1611,14 @@ def act_check(ctx, name):
             elif not ctx.json:
                 print("%s: not installed" % key)
         return 0 if all(c == 0 for c in codes) else 1
+    # Refresh before resolving (v0.2.9): a name the
+    # shipped snapshot predates resolves only against the
+    # refreshed index — the install rule (act_install), on
+    # the check surface, where a fresh box's first act may
+    # be a check and no earlier act has refreshed for it.
+    begin_grading(ctx)
     pkey = package_key_for(name)
     if pkey:
-        begin_grading(ctx)
         return act_check_package(ctx, pkey)
     key = resolve_panel(ctx, "check", name)
     if key is None:
@@ -1591,7 +1630,6 @@ def act_check(ctx, name):
         return 2
     if key == "doorless":
         return 1
-    begin_grading(ctx)
     return act_check_one(ctx, key)
 
 
@@ -2535,6 +2573,22 @@ def _grade_panel(ctx, key):
         state, check = _grade_from_verb_output(key,
                                                proc.stdout)
         if state is not None:
+            if state == "ahead" and declared_branch(key):
+                # A check verb that predates the branch
+                # declaration grades the DEFAULT branch; its
+                # "ahead" would strand the row ("left as
+                # is") on the wrong authority — the v0.2.5
+                # lesson, one level up (the founder's RYD
+                # at 0.5.1: its verb graded latest 0.4.0
+                # from master while the declared branch
+                # carried 0.5.3). The clone grades the
+                # DECLARED branch; when it can grade, it
+                # governs over the verb's ahead.
+                grade = clone_grade(key,
+                                    CLONE_BASIS_UNGRADED)
+                if grade["state"] is not None:
+                    return grade["state"], grade["current"], \
+                        grade["latest"], grade["error"]
             return state, (check or {}).get("current"), \
                 (check or {}).get("latest"), None
         grade = clone_grade(key, CLONE_BASIS_UNGRADED)
@@ -2545,6 +2599,49 @@ def _grade_panel(ctx, key):
         grade["latest"], grade["error"]
 
 
+def _run_update_verb(ctx, key, argv):
+    """Run one panel's update verb for the update --all
+    pass, CAPTURED: the pass must read the verb's verdict,
+    not merely its exit code. A verb whose design exits 0
+    on every handled path (manager-install is the fleet's
+    witness) can refuse its check in words while its exit
+    code says success — and through v0.2.8 the pass trusted
+    the code, never re-read the tree, and printed
+    "updated" over the refusal (the founder's box,
+    2026-12-03: manager-install printed "verdict: failed
+    at step check: fleet.json claims 0.1.1 but the repo's
+    manifest reads 0.1.4 — refusing to install on a
+    disagreement" and the pass answered "manager: updated
+    0.1.2 -> 0.1.4" over a tree that never moved).
+    Returns (code, refusal): refusal is the verb's own
+    "verdict: failed ..." / "verdict: refused ..." line
+    when it printed one, else None. The verb's output is
+    echoed in text mode (after the run — the operator
+    reads the verb's lines, then the row's line, which
+    now cannot contradict them), and the act is receipted
+    the way run_action receipts it. The pass's own door
+    gate (act_update_all) has already run; this runner
+    does not re-gate."""
+    if not ctx.json:
+        print("$ %s" % " ".join(argv))
+    proc = subprocess.run(argv, capture_output=True,
+                          text=True)
+    if not ctx.json and proc.stdout:
+        sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    verdict = None
+    refusal = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("verdict:"):
+            verdict = line.strip()
+            if line.startswith("verdict: failed") or \
+                    line.startswith("verdict: refused"):
+                refusal = line.strip()
+    emit(ctx, "update", key, argv, proc.returncode, verdict)
+    return proc.returncode, refusal
+
+
 def _update_all_plugin(ctx, key, entry):
     """One plugin-route row of the update --all pass.
     Returns the row dict {key, id, bucket, from, to,
@@ -2553,7 +2650,12 @@ def _update_all_plugin(ctx, key, entry):
     itself is the single update's own path — the panel's
     update verb when the installed tree carries one (the
     v0.2.5 existence-test preference), the generic apply
-    when it does not — never a second implementation."""
+    when it does not — never a second implementation.
+    A verb's word is verified against the tree (v0.2.9):
+    exit 0 with a failed/refused verdict, or exit 0 over
+    an unmoved tree, is not an update — the generic apply
+    is the fallback, and the row names the verb's refusal
+    when there was one."""
     p = record_for(key)
     pid = p["id"]
     row = {"key": key, "id": pid, "bucket": None,
@@ -2575,6 +2677,34 @@ def _update_all_plugin(ctx, key, entry):
     def note_qml():
         row["qml"] = _qml_in(_changed_paths(
             before, _tree_fingerprint(plugin_dir(pid))))
+
+    def verb_fallback(why):
+        """The verb did not land the update: the generic
+        apply (the clone-grade authority, graded against
+        the refreshed index and a fresh clone) is the
+        fallback. Sets the row and returns "updated" or
+        "current" when the fallback settles the row
+        honestly — the tree moved, or the clone grades
+        the unmoved tree current after all — else None,
+        and the caller names the failure with `why`
+        carried in row["verbNote"] either way."""
+        row["verbNote"] = why
+        act_update_generic(ctx, key)
+        after = (installed_manifest(pid) or {}).get(
+            "version")
+        if after and after != row["from"]:
+            row["bucket"] = "updated"
+            row["to"] = after
+            row["via"] = "generic"
+            note_qml()
+            return "updated"
+        grade = clone_grade(key, CLONE_BASIS_GENERIC)
+        if grade["state"] == "current" and after:
+            row["bucket"] = "current"
+            row["to"] = after
+            row["via"] = "generic"
+            return "current"
+        return None
 
     if ctx.dry_run:
         # The house dry-run: the plan prints, nothing
@@ -2600,18 +2730,30 @@ def _update_all_plugin(ctx, key, entry):
         return row
     if state == "available":
         if verb:
-            code = run_action(
-                ctx, "update", key,
-                [verb] + p.get("update_args", []), SENSITIVE)
-            if code == 0:
+            code, refusal = _run_update_verb(
+                ctx, key,
+                [verb] + p.get("update_args", []))
+            after = (installed_manifest(pid) or {}).get(
+                "version")
+            if code == 0 and not refusal and after \
+                    and after != row["from"]:
                 row["bucket"] = "updated"
-                row["to"] = lat or (installed_manifest(pid)
-                                    or {}).get("version")
+                row["to"] = after
                 note_qml()
+                return row
+            if code != 0:
+                why = "its update verb exited %s" % code
+            elif refusal:
+                why = "its update verb refused: %s" % refusal
             else:
-                row["bucket"] = "failed"
-                row["reason"] = "its update verb exited %s" \
-                    % code
+                why = ("its update verb exited 0 but the "
+                       "tree did not move (%s, still)"
+                       % (after or row["from"] or "?"))
+            if verb_fallback(why):
+                return row
+            row["bucket"] = "failed"
+            row["reason"] = "%s; the generic apply did " \
+                "not land it either" % why
             return row
         code = act_update_generic(ctx, key)
         if code == 0:
@@ -2630,14 +2772,22 @@ def _update_all_plugin(ctx, key, entry):
         # could not read — the single-update path runs it
         # the same way. The tree states the outcome: a
         # moved version is the update; an unmoved one was
-        # already current.
-        code = run_action(ctx, "update", key,
-                          [verb] + p.get("update_args", []),
-                          SENSITIVE)
+        # already current — unless the verb REFUSED, in
+        # words, whatever its exit code said: a refusal is
+        # not "current", and the generic apply is the
+        # fallback before the row may end as refused.
+        code, refusal = _run_update_verb(
+            ctx, key, [verb] + p.get("update_args", []))
         after = (installed_manifest(pid) or {}).get("version")
         if code != 0:
             row["bucket"] = "failed"
             row["reason"] = "its update verb exited %s" % code
+        elif refusal:
+            why = "its update verb refused: %s" % refusal
+            if verb_fallback(why):
+                return row
+            row["bucket"] = "refused"
+            row["reason"] = refusal
         elif after and after != row["from"]:
             row["bucket"] = "updated"
             row["to"] = after
@@ -2799,6 +2949,10 @@ def _update_all_line(row):
         line = "%s: updated %s -> %s" % (key,
                                          row["from"] or "—",
                                          row["to"] or "?")
+        if row.get("via") == "generic":
+            line += " — via the generic apply (%s)" \
+                % (row.get("verbNote")
+                   or "its own verb did not land it")
         if row.get("qml"):
             line += QML_RESTART_SUFFIX
         return line
@@ -2806,8 +2960,13 @@ def _update_all_line(row):
         return "%s: installed by its route (record %s)" \
             % (key, row["to"] or "?")
     if b == "current":
-        return "%s: current (%s)" % (key, row["from"]
+        line = "%s: current (%s)" % (key, row["from"]
                                      or row["to"] or "?")
+        if row.get("via") == "generic":
+            line += " — graded from the clone (%s)" \
+                % (row.get("verbNote")
+                   or "its own verb did not grade it")
+        return line
     if b == "ahead":
         return "%s: ahead (%s > %s) — left as is" \
             % (key, row["from"] or "?", row["to"] or "?")
@@ -2956,6 +3115,14 @@ def act_install(ctx, name):
     and runs the route as asked."""
     if name == "all":
         return act_install_all(ctx)
+    # A single install resolves its target from the fleet
+    # data — so it refreshes first, like every grading act
+    # (v0.2.9; through v0.2.8 install was the one
+    # fleet-data act that never refreshed, and a target the
+    # shipped snapshot predates — the widgets board was
+    # the fleet's witness — refused as "unknown install
+    # target" on any box whose index copy was stale).
+    begin_grading(ctx)
     records, id2key, _c = panel_tables()
     pid = key = None
     if name in records:

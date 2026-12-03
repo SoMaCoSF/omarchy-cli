@@ -289,9 +289,22 @@ def main():
               and "age " in p.stdout, p.stdout[:600])
         forma_line = [l for l in p.stdout.split("\n")
                       if "somacomarchy.forma" in l]
+        # The expected version is whichever local copy the
+        # footer names: the fixture index copy (0.3.0) or
+        # the shipped snapshot (its own forma version —
+        # the two are graded by load_fleet's freshest-wins
+        # rule, and the snapshot's contents move when it
+        # is re-synced, v0.2.9's refresh included).
+        snap = json.load(open(os.path.join(
+            TREE, "bin", "fleet.json")))
+        snap_forma = next(
+            e.get("version") for e in snap
+            if e["id"] == "somacomarchy.forma")
+        expected = ("0.3.0" if "refreshed index copy"
+                    in p.stdout else snap_forma)
         check("R2: the grades that follow are a local "
               "copy's, named as such in the footer",
-              forma_line and "0.3.0" in forma_line[0]
+              forma_line and expected in forma_line[0]
               and ("refreshed index copy" in p.stdout
                    or "shipped snapshot" in p.stdout),
               p.stdout)

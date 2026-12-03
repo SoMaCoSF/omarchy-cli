@@ -121,7 +121,7 @@ def main():
               and by_id["somacomarchy.cli"]["panel"] is True
               and by_id["somacomarchy.imbue-seat"]["panel"]
               is False
-              and len(obj["panels"]) == 11, p.stdout[:300])
+              and len(obj["panels"]) == 12, p.stdout[:300])
 
         # -- check cli: the generic path grades it too --
         p = env.run(["check", "cli"])

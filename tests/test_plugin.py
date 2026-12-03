@@ -52,7 +52,7 @@ class TestManifestShape(unittest.TestCase):
         with open(os.path.join(TREE, "manifest.json")) as fh:
             manifest = json.load(fh)
         self.assertEqual(manifest["id"], "somacomarchy.cli")
-        self.assertEqual(manifest["version"], "0.2.8")
+        self.assertEqual(manifest["version"], "0.2.9")
         self.assertEqual(manifest["schemaVersion"], 1)
         self.assertTrue(manifest["keepLoaded"])
         self.assertIn("panel", manifest["kinds"])
@@ -75,7 +75,7 @@ class TestManifestShape(unittest.TestCase):
         rc, out, _ = run([sys.executable, COMMAND, "--version"],
                          base_env())
         self.assertEqual(rc, 0)
-        self.assertEqual(out.strip(), "somacomarchy 0.2.8")
+        self.assertEqual(out.strip(), "somacomarchy 0.2.9")
         # the installer's payload sits beside it, as it requires
         for name in ("fleet.json", "aliases.sh", "cli-install",
                      "clitui.py", "somacomarchy-tui",
@@ -184,7 +184,7 @@ class TestProbeAndState(FakeHomeCase):
         self.assertEqual(status["plugin"]["id"], "somacomarchy.cli")
         self.assertEqual(status["command"]["state"], "absent")
         self.assertIsNone(status["command"]["installedVersion"])
-        self.assertEqual(status["command"]["treeVersion"], "0.2.8")
+        self.assertEqual(status["command"]["treeVersion"], "0.2.9")
         self.assertEqual(status["settings"]["activeTab"], "status")
 
     def test_installed_command_reads_current(self):
@@ -192,7 +192,7 @@ class TestProbeAndState(FakeHomeCase):
         status = self.probe()
         self.assertEqual(status["command"]["state"], "current")
         self.assertEqual(status["command"]["installedVersion"],
-                         "0.2.8")
+                         "0.2.9")
         self.assertEqual(status["command"]["fleetData"], "present")
         self.assertEqual(status["command"]["aliases"], "present")
 
@@ -274,7 +274,7 @@ class TestUpdateCheck(unittest.TestCase):
     def test_available_current_ahead_unknown(self):
         self.set_repo_version("0.3.0")
         self.assertEqual(self.check()["state"], "available")
-        self.set_repo_version("0.2.8")
+        self.set_repo_version("0.2.9")
         self.assertEqual(self.check()["state"], "current")
         self.set_repo_version("0.0.9")
         out = self.check()
@@ -325,7 +325,11 @@ class TestShippedFleetData(unittest.TestCase):
     copy — it lists the CLI itself among the fleet. v0.2.1
     refreshes it again: 11 entries, the container among
     them (its absence from the TUI's fleet view on the
-    founder's box was defect D3)."""
+    founder's box was defect D3). v0.2.9 refreshes it
+    again: 12 entries, the widgets board among them (its
+    absence refused `install widgets` as unknown on a
+    fresh box — the pins below are the sync moment's
+    values and move when the snapshot is re-synced)."""
 
     def shipped(self):
         with open(os.path.join(BIN, "fleet.json")) as fh:
@@ -333,7 +337,7 @@ class TestShippedFleetData(unittest.TestCase):
 
     def test_shipped_fleet_data_lists_the_cli_itself(self):
         fleet = self.shipped()
-        self.assertEqual(len(fleet), 11)
+        self.assertEqual(len(fleet), 12)
         own = [e for e in fleet if e.get("id") == "somacomarchy.cli"]
         self.assertEqual(len(own), 1)
         self.assertEqual(own[0]["repo"],
@@ -347,11 +351,13 @@ class TestShippedFleetData(unittest.TestCase):
         # the container row the 0.2.0 snapshot lacked entirely
         versions = {e["id"]: e.get("version") for e in fleet}
         self.assertEqual(versions["somacomarchy.conversation"],
-                         "0.4.3")
+                         "0.4.8")
         self.assertEqual(versions["somacomarchy.preflight"],
-                         "0.3.0")
+                         "0.4.5")
         self.assertEqual(versions["somacomarchy.container"],
-                         "0.2.0")
+                         "0.5.3")
+        self.assertEqual(versions["somacomarchy.widgets"],
+                         "0.1.1")
         container = [e for e in fleet
                      if e.get("id") == "somacomarchy.container"]
         self.assertEqual(

@@ -678,13 +678,18 @@ def main():
         check("dump --install-all adds only the missing "
               "plugin-route entries — the CLI itself and the "
               "container (in the index since v0.2.1's data "
-              "refresh) — and no package-route row",
+              "refresh) and the widgets board (since "
+              "v0.2.9's) — and no package-route row",
               adds == ["omarchy plugin add "
                        "https://github.com/SoMaCoSF/omarchy-cli "
                        "--enable",
                        "omarchy plugin add "
                        "https://github.com/SoMaCoSF/"
-                       "omarchy-container --enable"], str(adds))
+                       "omarchy-container --enable",
+                       "omarchy plugin add "
+                       "https://github.com/SoMaCoSF/"
+                       "omarchy-widget-board --enable"],
+              str(adds))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

@@ -6,7 +6,7 @@
     "note": "The repo serves v0.12.0 (landed 2026-12-02: billing traces, the SOM-DOC-11016 update contract, the Infomarchy launch fixes). The box still runs v0.11.0 until the founder updates it there.",
     "repo": "https://github.com/SoMaCoSF/omarchy-tessera",
     "status": "device-proven",
-    "version": "0.12.0"
+    "version": "0.12.2"
   },
   {
     "id": "somacomarchy.removeyourdata",
@@ -15,7 +15,7 @@
     "note": "The imbued build (v0.5.0: chat, update contract, patch queue) lives on branch imbuement-first-class. A default plugin add installs the default branch; check out imbuement-first-class in the installed folder for the imbued build. Branch head d588d2c carries the update contract, the chat, and the tab conformance build (pushed 2026-12-02, on the founder's tap).",
     "repo": "https://github.com/SoMaCoSF/omarchy-remove-your-data",
     "status": "device-proven",
-    "version": "0.5.2",
+    "version": "0.5.3",
     "branch": "imbuement-first-class"
   },
   {
@@ -24,7 +24,8 @@
     "name": "Conversation",
     "repo": "https://github.com/SoMaCoSF/omarchy-conversation",
     "status": "built",
-    "version": "0.4.3"
+    "version": "0.4.8",
+    "head": "249857b"
   },
   {
     "id": "somacomarchy.imbuuid-mem",
@@ -32,7 +33,7 @@
     "name": "Memory",
     "repo": "https://github.com/SoMaCoSF/omarchy-imbuuid-mem",
     "status": "built",
-    "version": "0.2.0"
+    "version": "0.2.1"
   },
   {
     "id": "somacomarchy.forma",
@@ -40,7 +41,7 @@
     "name": "Forma",
     "repo": "https://github.com/SoMaCoSF/omarchy-forma",
     "status": "built",
-    "version": "0.3.0"
+    "version": "0.4.7"
   },
   {
     "id": "somacomarchy.manager",
@@ -48,15 +49,17 @@
     "name": "Manager",
     "repo": "https://github.com/SoMaCoSF/omarchy-manager",
     "status": "built",
-    "version": "0.1.1"
+    "version": "0.1.4"
   },
   {
     "id": "somacomarchy.preflight",
     "install": "omarchy plugin add https://github.com/SoMaCoSF/omarchy-preflight --enable",
     "name": "Preflight",
+    "note": "The repo serves v0.4.0 (landed 2026-12-03, SOM-DOC-11044): self-healing for the platform — enablement graded from the running shell's effective config cross-checked against the user shell.json under the shell's own rule (bar.layout is where bar-widget plugins are enabled; a conflict grades UNKNOWN and never heals), the aliases block graded by cli-install's own marker rule, and computed heal actions (fleet install/enable/update, registration stale copy, CLI block + placement) behind bin/preflight-heal and the panel's Heal buttons; system/toolchain items never heal. The box still runs v0.3.1 until the founder updates it there.",
     "repo": "https://github.com/SoMaCoSF/omarchy-preflight",
     "status": "built",
-    "version": "0.3.0"
+    "version": "0.4.5",
+    "head": "04bc5f7"
   },
   {
     "id": "somacomarchy.cli",
@@ -64,7 +67,8 @@
     "name": "CLI",
     "repo": "https://github.com/SoMaCoSF/omarchy-cli",
     "status": "built",
-    "version": "0.2.8"
+    "version": "0.2.9",
+    "head": "a2049fa"
   },
   {
     "id": "somacomarchy.container",
@@ -72,14 +76,18 @@
     "name": "Container",
     "repo": "https://github.com/SoMaCoSF/omarchy-container",
     "status": "built",
-    "version": "0.2.0",
-    "note": "God's View landed 2026-12-02 (SOM-DOC-11056): the switcher merges this index with the box's local scan — every panel with its state, greyed rows select-to-act."
+    "version": "0.5.3",
+    "note": "God's View landed 2026-12-02 (SOM-DOC-11056): the switcher merges this index with the box's local scan — every panel with its state, greyed rows select-to-act.",
+    "head": "f1ecea3"
   },
   {
     "id": "somacomarchy.imbue-seat",
     "install": null,
     "name": "Imbue Seat",
     "note": "Package route, no plugin repo: install-seat.sh from the somacomarchy seat package seats the Imbue app on a stock Omarchy install. The debug Imbue binary it installs (480 MB) is a build artifact carried in no repo; its ARTIFACT.json and SHA256SUMS are the record.",
+    "repo": null,
+    "status": "built",
+    "version": "1.0.0",
     "package": {
       "args": [],
       "dirs": [],
@@ -93,22 +101,28 @@
       "sweep_args": [
         "--no-restart"
       ]
-    },
-    "repo": null,
-    "status": "built",
-    "version": "1.0.0"
+    }
   },
   {
     "id": "somacomarchy.imbue-theme",
     "install": null,
     "name": "Imbue Theme",
     "note": "Design record and theme payload only (SOM-DOC-11008); the bridge plugin is design-only and there is nothing to install yet.",
+    "repo": null,
+    "status": "design",
+    "version": null,
     "package": {
       "script": null,
       "why": "design-only (SOM-DOC-11008): the theme exists as a design record and a payload skeleton that is not installed anywhere; no installer exists yet — installing it is a device act for a later tranche"
-    },
-    "repo": null,
-    "status": "design",
-    "version": null
+    }
+  },
+  {
+    "id": "somacomarchy.widgets",
+    "install": "omarchy plugin add https://github.com/SoMaCoSF/omarchy-widget-board --enable",
+    "name": "Widgets",
+    "note": "The widget board (SOM-DOC-11063): both widget forms at card size, data through the container machinery. Repo named omarchy-widget-board because omarchy-widgets already exists on the account (an unrelated 2026-09 project, untouched).",
+    "repo": "https://github.com/SoMaCoSF/omarchy-widget-board",
+    "status": "built",
+    "version": "0.1.1"
   }
 ]

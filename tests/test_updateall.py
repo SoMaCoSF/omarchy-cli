@@ -111,6 +111,50 @@ def stub_verdict(line):
     return STUB + 'echo "working..."\necho "%s"\n' % line
 
 
+def stub_check_own_tree(latest):
+    """A check verb that grades its OWN tree: current read
+    from the manifest beside it, latest fixed — the
+    contract's shape, so a second pass sees the first
+    pass's work (a hardcoded current would re-offer the
+    update forever)."""
+    return ("#!/usr/bin/env python3\n"
+            "import json, os\n"
+            "with open(os.environ['STUB_LOG'], 'a') as f:\n"
+            "    f.write(os.path.basename(__file__)"
+            " + '\\n')\n"
+            "root = os.path.dirname(os.path.dirname("
+            "os.path.abspath(__file__)))\n"
+            "cur = json.load(open(os.path.join(root,"
+            " 'manifest.json')))['version']\n"
+            "state = 'current' if cur == '%s' else"
+            " 'available'\n"
+            "print(json.dumps({'state': state,"
+            " 'current': cur, 'latest': '%s'}))\n"
+            % (latest, latest))
+
+
+def stub_working_update(target):
+    """An update verb that DOES what it claims: rewrites
+    its own tree's manifest to the target version, then
+    prints its verdict. (v0.2.9's law: the pass verifies
+    a verb's claim against the tree, so a fixture verb
+    that claims an update must move it.)"""
+    return ("#!/usr/bin/env python3\n"
+            "import json, os\n"
+            "with open(os.environ['STUB_LOG'], 'a') as f:\n"
+            "    f.write(os.path.basename(__file__)"
+            " + '\\n')\n"
+            "root = os.path.dirname(os.path.dirname("
+            "os.path.abspath(__file__)))\n"
+            "mpath = os.path.join(root, 'manifest.json')\n"
+            "man = json.load(open(mpath))\n"
+            "old = man.get('version')\n"
+            "man['version'] = '%s'\n"
+            "json.dump(man, open(mpath, 'w'))\n"
+            "print('verdict: updated plugin '"
+            " + str(old) + ' -> %s')\n" % (target, target))
+
+
 def manifest(pid, version):
     return json.dumps({"id": pid, "version": version})
 
@@ -321,10 +365,9 @@ class Env:
 
     def _install_trees(self):
         self._plain("somacomarchy.forma", "0.2.0", {
-            "forma-update-check": stub_check(
-                "available", "0.2.0", "0.3.0"),
-            "forma-update": stub_verdict(
-                "verdict: updated plugin 0.2.0 -> 0.3.0")})
+            "forma-update-check": stub_check_own_tree(
+                "0.3.0"),
+            "forma-update": stub_working_update("0.3.0")})
         self._plain("fixture.generic", "1.0.0", None)
         # branchy: a real checkout on its declared branch,
         # reset to the branch's older commit.
@@ -539,9 +582,182 @@ def main():
                       for l in new),
           "rc=%s new=%s" % (p.returncode, new))
 
+    run_refusal_scenario(os.path.join(root, "refusal"))
+
     print("\n%d passed, %d failed" % (len(PASS),
                                       len(FAIL)))
     return 1 if FAIL else 0
+
+
+class RefusalEnv:
+    """The v0.2.9 scenario (the founder's box, 2026-12-03
+    ~04:58 PT): verbs whose words and exit codes disagree
+    with the tree, and a check verb grading the wrong
+    branch. Three rows:
+
+      refuser   its update verb prints "verdict: failed
+                at step check: fleet.json claims 0.1.1
+                but the repo's manifest reads 1.0.0 —
+                refusing to install on a disagreement"
+                and exits 0 without moving its tree (the
+                manager's shape, verbatim but the numbers)
+      staller   its update verb prints a success verdict
+                and exits 0, and still does not move
+      branchy2  its check verb grades "ahead" from the
+                default branch (latest 0.5.0) while its
+                DECLARED branch carries 1.1.0; no update
+                verb — the clone grade along the declared
+                branch must govern, and the generic apply
+                must land it
+
+    Every row must end updated, with the verb's refusal
+    named on the refuser's row line."""
+
+    def __init__(self, root):
+        self.root = root
+        self.home = os.path.join(root, "home")
+        os.makedirs(self.home)
+        self.plugins = os.path.join(
+            self.home, ".config", "omarchy", "plugins")
+        self.state = os.path.join(self.home, ".local",
+                                  "state")
+        stubbin = os.path.join(root, "stubbin")
+        write(os.path.join(stubbin, "omarchy"), STUB)
+        write(os.path.join(stubbin, "omarchy-shell"), STUB)
+        self.log = os.path.join(root, "stub.log")
+        open(self.log, "w").close()
+        repos = os.path.join(root, "repos")
+        self.refuser_repo = make_repo(
+            os.path.join(repos, "refuser"),
+            {"manifest.json": manifest("fixture.refuser",
+                                       "1.0.0")})
+        self.staller_repo = make_repo(
+            os.path.join(repos, "staller"),
+            {"manifest.json": manifest("fixture.staller",
+                                       "1.0.0")})
+        # branchy2: default 0.5.0; side: 1.0.0 -> 1.1.0
+        self.branchy2_repo = make_repo(
+            os.path.join(repos, "branchy2"),
+            {"manifest.json": manifest("fixture.branchy2",
+                                       "0.5.0")})
+        git(self.branchy2_repo, "checkout", "--quiet",
+            "-b", "side")
+        self.branchy2_old = commit_files(
+            self.branchy2_repo,
+            {"manifest.json": manifest("fixture.branchy2",
+                                       "1.0.0")}, "s1")
+        commit_files(self.branchy2_repo,
+                     {"manifest.json": manifest(
+                         "fixture.branchy2", "1.1.0")}, "s2")
+        fleet = [
+            entry("fixture.refuser", self.refuser_repo,
+                  "1.0.0"),
+            entry("fixture.staller", self.staller_repo,
+                  "1.0.0"),
+            entry("fixture.branchy2", self.branchy2_repo,
+                  "1.1.0", branch="side"),
+        ]
+        self.index_repo = make_repo(
+            os.path.join(root, "index-repo"),
+            {"fleet.json": json.dumps(fleet)})
+        self._plain("fixture.refuser", "0.9.0", {
+            "refuser-update-check": stub_check(
+                "available", "0.9.0", "1.0.0"),
+            "refuser-update": stub_verdict(
+                "verdict: failed at step check: fleet.json "
+                "claims 0.1.1 but the repo's manifest reads "
+                "1.0.0 — refusing to install on a "
+                "disagreement")})
+        self._plain("fixture.staller", "0.9.0", {
+            "staller-update-check": stub_check(
+                "available", "0.9.0", "1.0.0"),
+            "staller-update": stub_verdict(
+                "verdict: updated plugin 0.9.0 -> 1.0.0")})
+        dest = os.path.join(self.plugins, "fixture.branchy2")
+        subprocess.run(["git", "clone", "--quiet",
+                        self.branchy2_repo, dest],
+                       check=True, env=base_env(),
+                       capture_output=True)
+        git(dest, "checkout", "--quiet", "side")
+        git(dest, "reset", "--quiet", "--hard",
+            self.branchy2_old)
+        write(os.path.join(dest, "bin",
+                           "branchy2-update-check"),
+              stub_check("ahead", "1.0.0", "0.5.0"))
+        self.env = base_env()
+        self.env["HOME"] = self.home
+        self.env["PATH"] = stubbin + ":" + self.env["PATH"]
+        self.env["STUB_LOG"] = self.log
+        self.env["XDG_STATE_HOME"] = self.state
+        self.env["SOMACOMARCHY_INDEX_REPO_URL"] = \
+            self.index_repo
+        self.env.pop("SOMACOMARCHY_FLEET_JSON", None)
+
+    def _plain(self, pid, version, bins):
+        pdir = os.path.join(self.plugins, pid)
+        write(os.path.join(pdir, "manifest.json"),
+              manifest(pid, version), 0o644)
+        for verb, body in (bins or {}).items():
+            write(os.path.join(pdir, "bin", verb), body)
+        return pdir
+
+    def run(self, args):
+        return subprocess.run([sys.executable, CLI] + args,
+                              capture_output=True, text=True,
+                              env=self.env)
+
+    def installed_version(self, pid):
+        with open(os.path.join(self.plugins, pid,
+                               "manifest.json")) as f:
+            return json.load(f).get("version")
+
+
+def run_refusal_scenario(root):
+    os.makedirs(root)
+    env = RefusalEnv(root)
+    # the check surface first: branchy2's verb says ahead
+    # (wrong branch); the clone grade must govern.
+    p = env.run(["check", "branchy2"])
+    check("branchy2 check: the declared branch's clone "
+          "grade governs over the verb's ahead",
+          "branchy2: available (1.0.0 -> 1.1.0)"
+          in p.stdout, p.stdout[-400:])
+    p = env.run(["update", "--all"])
+    out = p.stdout
+    check("refuser: the verb's refusal is echoed before "
+          "the row line",
+          "verdict: failed at step check: fleet.json "
+          "claims 0.1.1" in out
+          and out.index("verdict: failed at step check")
+          < out.index("update all — refuser:"), out[-1200:])
+    check("refuser: updated via the generic apply, the "
+          "refusal named on the row",
+          "update all — refuser: updated 0.9.0 -> 1.0.0"
+          " — via the generic apply" in out
+          and "refusing to install on a disagreement"
+          in out
+          and env.installed_version("fixture.refuser")
+          == "1.0.0", out[-1200:])
+    check("staller: a success verdict over an unmoved "
+          "tree is not believed",
+          "update all — staller: updated 0.9.0 -> 1.0.0"
+          " — via the generic apply" in out
+          and "did not move" in out
+          and env.installed_version("fixture.staller")
+          == "1.0.0", out[-1200:])
+    check("branchy2: updated along its declared branch",
+          "update all — branchy2: updated 1.0.0 -> 1.1.0"
+          in out
+          and env.installed_version("fixture.branchy2")
+          == "1.1.0", out[-1200:])
+    check("the refusal pass exits 0 — every row landed",
+          p.returncode == 0
+          and "3 updated" in out, out[-600:])
+    p = env.run(["update", "--all"])
+    check("the refusal fleet is idempotent: second pass "
+          "all current, exit 0",
+          p.returncode == 0
+          and "3 current" in p.stdout, p.stdout[-600:])
 
 
 if __name__ == "__main__":

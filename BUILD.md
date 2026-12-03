@@ -1454,6 +1454,144 @@ bare `forma` is usage; the full id resolves.
 - The fleet index row bumps (cli 0.2.8, forma 0.4.1)
   are the parent agent's act, as before.
 
+## v0.2.9 — the trusted-verdict gap (update --all, proven end to end)
+
+The founder's seventh catch (2026-12-03 ~04:46 PT:
+"somacomarchy update needs to successfully update
+everything"), convicted by his own box run of the pass
+(~04:58 PT, index @ f7fdfd2): 9 updated, and one
+contradiction — the manager's verb printed "verdict:
+failed at step check: fleet.json claims 0.1.1 but the
+repo's manifest reads 0.1.4 — refusing to install on a
+disagreement", and the pass then printed "manager:
+updated 0.1.2 -> 0.1.4" over a tree that never moved.
+
+The two halves, each convicted on evidence:
+
+- **The manager's half** (that tree's to fix; named
+  here, dispatched separately): manager-install reads
+  the manager's OWN fetched index copy
+  (~/.local/state/omarchy/somacomarchy-manager/repo/
+  fleet.json), refreshed only by manager-fetch — a verb
+  nothing in the pass runs. The CLI's refresh writes
+  the CLI's copy, a different state dir. The box's copy
+  was of the 0.1.1 era, so the verb's disagreement
+  check fired against stale data. And the verb exits 0
+  on every handled path, failure verdicts included —
+  still true at manager HEAD (0.1.4).
+- **The CLI's half** (fixed here): the pass trusted the
+  verb's exit code, never re-read the tree, and printed
+  "updated" from the grade's numbers.
+
+### What landed
+
+- The pass now runs a plugin's update verb CAPTURED
+  (_run_update_verb): the output is echoed, the
+  verdict line is read, and a "verdict: failed /
+  refused" line is a refusal whatever the exit code
+  said. The tree is then verified: a verb that
+  refused, failed, or exited 0 over an unmoved tree
+  falls back to the generic apply (verb_fallback), and
+  the row line names the verb's refusal beside the
+  outcome — "manager: updated 0.1.2 -> 0.1.4 — via the
+  generic apply (its update verb refused: verdict:
+  failed at step check: fleet.json claims 0.1.1 ...)".
+  A refusal the generic apply cannot settle ends the
+  row as refused, the disagreement named. The two
+  lines can no longer contradict.
+- A check verb's "ahead" for a branch-declaring panel
+  is confirmed against the declared branch's clone
+  grade before it can strand a row (_grade_panel, and
+  the same rule on the single-check surface): RYD's
+  0.5.1 verb grades latest from the default branch
+  (0.4.0, master) because it predates the branch
+  declaration its own 0.5.2 manifest carries; the
+  index's declared branch is the authority.
+- A single `install <panel>` refreshes the fleet index
+  before resolving its target (act_install), and a
+  single `check <panel>` refreshes before resolving
+  its name (act_check) — install was the one
+  fleet-data act that never refreshed, and the
+  shipped snapshot it fell back to lacked the widgets
+  board entirely: `install widgets` refused as
+  "unknown install target" on a fresh box.
+- The shipped snapshot (bin/fleet.json) is re-synced
+  to the live index (12 entries, the widgets board
+  among them; the cli row reads 0.2.9, the standing
+  practice).
+
+### Fixtures
+
+- test_updateall gains the refusal scenario (32/32):
+  a refuser (the manager's shape — failed verdict,
+  exit 0, unmoved tree), a staller (a success verdict
+  over an unmoved tree), and branchy2 (a wrong-branch
+  "ahead" with the declared branch carrying the
+  update) — every row lands, the refusal named, the
+  second pass idempotent.
+- test_install_refresh (new, 4/4): a target that
+  exists only in the refreshed index installs by
+  name; a target in no index still refuses, named.
+- Fixture repairs the snapshot re-sync forced, each
+  a coupling to the old snapshot's contents:
+  test_plugin's shipped-data pins (12 entries, the
+  sync moment's versions), test_self's list count
+  (12), test_tui's install-all adds (the widgets
+  board's add joins the list), test_fleetrefresh
+  R2's local-copy grade (provenance-relative: the
+  expected version is whichever copy the footer
+  names). test_updateall's forma fixture verbs are
+  honest now: the check verb grades its own tree and
+  the update verb moves it — a fixture verb that
+  claims an update must land it, under the new law.
+
+### The rehearsal
+
+tests/rehearse_update_all.py (new, re-runnable):
+a sandbox HOME, the fleet installed at its previous
+releases through the CLI's own install path (a stub
+`omarchy` whose plugin add/update do what the
+shell's do), the REAL index and repos, two passes.
+Phase 1 (the released 0.2.7 driver): every
+non-convicted row updated and idempotent — tessera
+0.12.1 -> 0.12.2 through its own verb, conversation
+0.4.7 -> 0.4.8, mem 0.2.0 -> 0.2.2, forma 0.4.4 ->
+0.4.8, preflight 0.4.3 -> 0.4.6, container 0.5.1 ->
+0.5.3, widgets 0.1.0 -> 0.1.1, the CLI itself
+0.2.7 -> 0.2.8, last; seat stated not-located, theme
+by design. Phase 2 (the fixed driver, the box's own
+conditions): widgets installed by name; the manager
+at 0.1.2 with its fetched copy seeded at the
+0.1.1-era index commit c2f279c4 — its verb refuses
+in the founder's exact words and the pass lands
+0.1.4 via the generic apply with the refusal named;
+RYD at 0.5.1 lands at its branch tip 0.5.3 (its own
+verb refused at fetch in the sandbox — a
+branch-tracking artifact of the hand-made checkout —
+and the same fallback carried it). Second phase-2
+pass idempotent, exit 0. **REHEARSAL PASSED.** The
+founder's box remains the acceptance grade.
+
+### Tallies
+
+- test_bootstrap 7/7, test_branch 10/10,
+  test_fleetfix 27/27, test_fleetrefresh 12/12,
+  test_install 15/15, test_install_refresh 4/4,
+  test_package 24/24, test_plugin 14/14,
+  test_qmlrestart 15/15, test_resolution 13/13,
+  test_self 16/16, test_tui 53/53,
+  test_updateall 32/32, test_forma_lane 41/41,
+  run_tests 41/41 — **324 checks, all green**, and
+  the same total again from a fresh clone of the
+  pushed repo.
+
+### Snapshot and index
+
+- The shipped snapshot is the live index as of the
+  ship (see above), cli row 0.2.9.
+- The fleet index row bump (cli 0.2.9) is the parent
+  agent's act, as before.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —

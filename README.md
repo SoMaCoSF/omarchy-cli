@@ -108,6 +108,19 @@ from PATH refuses, naming exactly that — system
 software is Preflight's heal lane, not the CLI's. No
 panel is required for either lane.
 
+The pass verifies what a verb claims (0.2.9): an
+update verb's verdict is read, not just its exit code,
+and the tree is checked after it runs. A verb that
+refused, failed, or left its tree unmoved falls back
+to the generic apply, with the refusal named on the
+row — a row can no longer read "updated" over a
+refusal. A check verb's "ahead" for a panel that
+declares a branch is confirmed against that branch
+before it can strand the row, and `install` and a
+single `check` refresh the fleet index before
+resolving a name, so a panel the shipped snapshot
+predates resolves instead of refusing as unknown.
+
 ## The TUI
 
 ```
