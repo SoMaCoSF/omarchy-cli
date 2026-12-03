@@ -1338,6 +1338,15 @@ that landed another version (no note), and a plugin
 with no record at all (no note). test_plugin's version
 pins moved to 0.2.7; all prior suites otherwise
 unchanged.
+- Totals on the shipped bytes: run_tests 41/41,
+  test_bootstrap 7/7, test_branch 10/10,
+  test_fleetfix 27/27, test_fleetrefresh 12/12,
+  test_install 15/15, test_package 24/24,
+  test_plugin 14/14, test_qmlrestart 15/15,
+  test_resolution 13/13, test_self 16/16,
+  test_tui 53/53, test_updateall 25/25 — **272 checks,
+  all green**, and the same total again from a fresh
+  clone of the pushed repo.
 
 ### Snapshot and index
 
