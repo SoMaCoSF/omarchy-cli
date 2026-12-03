@@ -34,17 +34,36 @@ refreshes the fleet data. Grades are the command's typed
 states (SOM-DOC-11016): current / available / ahead /
 unknown, plus the command's own not-installed answer.
 
+Actions (v0.2.2): i installs the selected row, u updates
+it (the cli row self-updates), I runs the install-all
+sweep. Before 0.2.2 the TUI had NO update action at all —
+an installed-but-stale row could be checked and nothing
+more ("i cant install update container from the tui",
+the founder's box, 2026-12-03). Interactively, install
+and update are install-class acts: they run in a DETACHED
+terminal of their own (the fleet's pattern — tessera-deps,
+container-fleet: xdg-terminal-exec with a bash that stays
+open on the verdict), never in the TUI's own raw terminal,
+where they would freeze the face for the whole fetch and
+die at its runner timeout mid-apply. The TUI states the
+spawn and the refresh key; the detached command is the
+command itself, typed form, so its receipts and its agent
+gate are the command's own. In --dump (and in tests) the
+same actions run in-process through the runner, receipted
+as before. The header states the TUI's own staleness when
+the running copy is behind the index or the installed
+plugin tree — a stale face never masquerades as a fleet
+failure.
+
 Non-interactive frame: `somacomarchy-tui --dump <view>
 [--panel <name>] [--check] [--install <name>]
-[--install-all] [--width N] [--height N]
-[--filter <text>]` renders one frame as plain text and
-exits — the same data path, for agents and tests. Install
-actions (i / I in the interactive views, the dump flags
-here) run the command's own install verbs: per row, and the
-install-all sweep. Install state is shown per row —
-installed / not installed / package — the package-route
-rows (seat, theme) naming their route instead of offering
-a plugin add that would be a wrong-route defect.
+[--update <name>] [--install-all] [--width N]
+[--height N] [--filter <text>]` renders one frame as
+plain text and exits — the same data path, for agents and
+tests. Install state is shown per row — installed / not
+installed / package — the package-route rows (seat,
+theme) naming their route instead of offering a plugin
+add that would be a wrong-route defect.
 
 Env overrides (tests, embedding):
   SOMACOMARCHY_CMD             the command to face
@@ -55,14 +74,21 @@ Env overrides (tests, embedding):
                                this file)
   SOMACOMARCHY_FLEET_JSON      passed through to the command;
                                also read here for repo data
+  SOMACOMARCHY_TUI_RUNNER      overrides the detached-
+                               terminal launcher for
+                               install-class actions (tests
+                               point it at a logging stub);
+                               the fleet's CONTAINER_FLEET_
+                               RUNNER convention, same shape
 """
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
-TUI_VERSION = "0.2.1"
+TUI_VERSION = "0.2.2"
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -90,8 +116,12 @@ TUI_KEYS = [
     ("Ctrl+/", "Go to the Keys view"),
     ("r", "Refresh the fleet data"),
     ("i", "Install the selected plugin (Fleet / Detail) — "
-          "the command's install verb; a package-route row "
-          "names its route instead"),
+          "the command's install verb, in a detached "
+          "terminal; a package-route row names its route "
+          "instead"),
+    ("u", "Update the selected plugin (Fleet / Detail) — "
+          "the command's update verb, in a detached "
+          "terminal; the cli row runs the self-update"),
     ("I", "Install all missing plugins (the command's "
           "install all sweep)"),
     ("f", "Filter the log (in the Log view)"),
@@ -265,13 +295,53 @@ class SubprocessRunner:
 
 # ---------------- the app ------------------------------------
 
+def compare_versions(a, b):
+    """Dotted-numeric compare (-1/0/1), None when either side
+    is not a dotted-numeric version — the command's own rule
+    (SOM-DOC-11016), mirrored so the face grades its own
+    staleness by the same arithmetic the command grades the
+    fleet by."""
+    def parts(v):
+        if not isinstance(v, str) or not v:
+            return None
+        out = []
+        for piece in v.strip().lstrip("v").split("."):
+            head = ""
+            for ch in piece:
+                if ch.isdigit():
+                    head += ch
+                else:
+                    break
+            if not head:
+                return None
+            out.append(int(head))
+        return out
+    pa, pb = parts(a), parts(b)
+    if pa is None or pb is None:
+        return None
+    n = max(len(pa), len(pb))
+    pa += [0] * (n - len(pa))
+    pb += [0] * (n - len(pb))
+    if pa < pb:
+        return -1
+    if pa > pb:
+        return 1
+    return 0
+
+
 class App:
     def __init__(self, runner=None, fleet_entries=None,
-                 keybindings=None, invocations=None):
+                 keybindings=None, invocations=None,
+                 mediated=False):
         self.runner = runner or SubprocessRunner()
         self.fleet_entries = fleet_entries
         self.keybindings = keybindings
         self._invocations = invocations
+        # mediated: install-class actions (install, update,
+        # install all) spawn a detached terminal instead of
+        # running in this process. Set for the interactive
+        # face only; --dump and tests run in-process.
+        self.mediated = mediated
         self.view = "fleet"
         self.rows = []            # fleet rows (see refresh)
         self.selected = 0
@@ -404,11 +474,101 @@ class App:
         return "installed" if row.get("installedVersion") \
             else "not installed"
 
+    def self_stale_line(self):
+        """The running copy's own staleness, stated on the
+        face (v0.2.2): this TUI's version against the self
+        row's fleet version (the index's truth) and its
+        installed version (the plugin tree's truth). A stale
+        face behind a current tree is the box trap — the
+        tree's checks keep saying current while the old copy
+        answers — so the gap is named where the operator
+        looks first, with the act that closes it."""
+        row = None
+        for r in self.rows:
+            if r.get("self"):
+                row = r
+                break
+        if row is None:
+            return None
+        fleet = row.get("fleetVersion")
+        if fleet and compare_versions(TUI_VERSION, fleet) \
+                is not None and compare_versions(
+                        TUI_VERSION, fleet) < 0:
+            return "this CLI is %s — the fleet index serves " \
+                   "%s: select the cli row and press u (or " \
+                   "run: somacomarchy update --self)" % (
+                       TUI_VERSION, fleet)
+        inst = row.get("installedVersion")
+        if inst and compare_versions(TUI_VERSION, inst) \
+                is not None and compare_versions(
+                        TUI_VERSION, inst) < 0:
+            return "this CLI copy is %s — the installed " \
+                   "plugin tree carries %s: somacomarchy " \
+                   "update --self refreshes the installed " \
+                   "copy" % (TUI_VERSION, inst)
+        return None
+
+    def launch_detached(self, args):
+        """Spawn one install-class action in a detached
+        terminal (the fleet's pattern: xdg-terminal-exec, a
+        bash that stays open on the verdict, start_new_
+        session). The spawned line is the command itself in
+        typed form — same receipts, same agent gate (the
+        face's own --actor / --human-present flags ride
+        along). SOMACOMARCHY_TUI_RUNNER overrides the
+        launcher (tests). Returns (argv, None) on spawn,
+        (None, reason) when no terminal could be launched —
+        a stated failure, never a silent in-process
+        fallback."""
+        cmd = getattr(self.runner, "cmd", None) \
+            or command_path()
+        extra = getattr(self.runner, "extra_flags", []) or []
+        line = shlex.join([cmd] + list(extra) + list(args))
+        runner = os.environ.get("SOMACOMARCHY_TUI_RUNNER")
+        if runner:
+            argv = [runner, line]
+        else:
+            argv = ["xdg-terminal-exec", "--", "bash", "-lc",
+                    line + "; echo; echo 'finished — you can "
+                           "close this terminal.'; exec bash"]
+        try:
+            subprocess.Popen(argv, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, str(exc)
+        return argv, None
+
+    def _mediated_status(self, verb, name, args):
+        """Run an install-class action the mediated way and
+        state the outcome on the status line: the spawn
+        (with the refresh instruction) or the failure (with
+        the typed command that does the same act by hand).
+        Returns True when the action was mediated."""
+        argv, err = self.launch_detached(args)
+        if argv is not None:
+            self.status = "%s %s launched in a terminal " \
+                          "(%s) — it receipts in the " \
+                          "command's log; press r to refresh " \
+                          "when it finishes" % (
+                              verb, name,
+                              os.path.basename(argv[0]))
+        else:
+            self.status = "%s %s could not launch a " \
+                          "terminal (%s) — run it by hand: " \
+                          "somacomarchy %s" % (
+                              verb, name, err,
+                              " ".join(args))
+        self._invocations = None
+        return True
+
     def install_row(self, row):
         """The per-row install action: the command's own
         install verb, or a plain statement of why there is
         nothing to run — a package-route row names its
-        route, an installed row is stated, never re-added."""
+        route, an installed row is stated, never re-added.
+        Interactively the verb runs in a detached terminal
+        (mediated); in --dump/tests it runs in-process."""
         if row is None:
             return
         state = self.install_state(row)
@@ -421,7 +581,12 @@ class App:
             return
         if state == "installed":
             self.status = "%s is already installed — not " \
-                          "re-added" % row["name"]
+                          "re-added (u updates it)" \
+                          % row["name"]
+            return
+        if self.mediated:
+            self._mediated_status("install", row["name"],
+                                  ["install", row["name"]])
             return
         obj, code = self.runner(["install", row["name"]])
         if obj and obj.get("exit") == "refused":
@@ -433,8 +598,59 @@ class App:
                 row["name"], " (self)" if row.get("self")
                 else "")
         else:
-            self.status = "install %s failed (exit %s)" % (
-                row["name"], code)
+            reason = (obj or {}).get("error") \
+                or (obj or {}).get("verdict") \
+                or "no reason given"
+            self.status = "install %s failed (exit %s): %s" \
+                          % (row["name"], code, reason)
+        self._invocations = None
+        self.refresh()
+
+    def update_row(self, row):
+        """The per-row update action (v0.2.2 — the TUI had
+        none): the command's update verb for the row, the
+        self-update sequence for the cli row. A package row
+        names its route; a missing row points at i. Every
+        outcome states its reason — refused, landed, or
+        failed with the command's own verdict."""
+        if row is None:
+            return
+        state = self.install_state(row)
+        if state == "package":
+            self.status = "%s is package-route — no plugin " \
+                          "update exists for it (%s)" % (
+                              row["id"], row.get("note")
+                              or "its route is named in the "
+                                   "fleet data")
+            return
+        if state == "not installed":
+            self.status = "%s is not installed — i " \
+                          "installs it" % row["name"]
+            return
+        args = ["update", "--self"] if row.get("self") \
+            else ["update", row["name"]]
+        if self.mediated:
+            self._mediated_status("update", row["name"],
+                                  args)
+            return
+        obj, code = self.runner(args)
+        if obj and obj.get("exit") == "refused":
+            self.status = "update %s refused: %s" % (
+                row["name"], obj.get("verdict") or "the "
+                "command's gate")
+        elif code == 0:
+            verdict = (obj or {}).get("verdict") or ""
+            verdict = verdict[len("verdict: "):] \
+                if verdict.startswith("verdict: ") else verdict
+            self.status = "updated %s%s" % (
+                row["name"], " — %s" % verdict if verdict
+                else "")
+        else:
+            reason = (obj or {}).get("error") \
+                or (obj or {}).get("verdict") \
+                or "no reason given"
+            self.status = "update %s failed (exit %s): %s" \
+                          % (row["name"], code, reason)
         self._invocations = None
         self.refresh()
 
@@ -446,7 +662,13 @@ class App:
         is claimed only when every plugin-route row is
         present AND current; rows the index has moved past
         are named as out of step, never folded into a
-        completion claim."""
+        completion claim. Interactively the sweep is
+        mediated (a detached terminal) like every
+        install-class act."""
+        if self.mediated:
+            self._mediated_status("install", "all",
+                                  ["install", "all"])
+            return
         _obj, code = self.runner(["install", "all"])
         self._invocations = None
         self.refresh()
@@ -539,6 +761,9 @@ class App:
             return
         if key == "i" and self.view in ("fleet", "detail"):
             self.install_row(self.selected_row())
+            return
+        if key == "u" and self.view in ("fleet", "detail"):
+            self.update_row(self.selected_row())
             return
         if key == "I" and self.view in ("fleet", "detail"):
             self.install_all()
@@ -651,7 +876,11 @@ def header_lines(app, width):
     pad = max(1, width - used - len(tally))
     line = left + [span(" " * pad, DIM), span(tally, DIM)]
     rule = [span("─" * width, DIM)]
-    return [line, rule]
+    lines = [line, rule]
+    stale = app.self_stale_line()
+    if stale:
+        lines.append([span(clip(stale, width), GOLD)])
+    return lines
 
 
 def footer_lines(app, width):
@@ -661,10 +890,11 @@ def footer_lines(app, width):
                 [span("Enter apply · Esc cancel", DIM)]]
     hints = {
         "fleet": "↑↓ move · Enter detail · Ctrl+U check all "
-                 "· i install · I install all · Alt+1..4 "
-                 "views · Ctrl+/ keys · q quit",
+                 "· i install · u update · I install all · "
+                 "Alt+1..4 views · Ctrl+/ keys · q quit",
         "detail": "Ctrl+U check this panel · i install · "
-                  "r refresh · q/Esc back · Alt+1 fleet",
+                  "u update · r refresh · q/Esc back · "
+                  "Alt+1 fleet",
         "log": "f filter · ↑↓ scroll · q/Esc back",
         "keys": "↑↓ scroll · q/Esc back · Alt+1 fleet",
     }
@@ -750,7 +980,9 @@ def render_detail(app, width):
         lines.append([span("install   package route — %s" % (
             row.get("note") or "not a plugin add"), DIM)])
     elif istate == "installed":
-        lines.append([span("install   installed")])
+        lines.append([span("install   installed — u "
+                           "updates it (fleet %s)"
+                           % (row["fleetVersion"] or "-"))])
     else:
         lines.append([span("install   not installed — i "
                            "installs it (omarchy plugin add)")])
@@ -1009,7 +1241,8 @@ def run_interactive(app):
 def parse_dump_args(argv):
     opts = {"view": None, "panel": None, "check": False,
             "width": 100, "height": 40, "filter": "",
-            "install": None, "install_all": False}
+            "install": None, "install_all": False,
+            "update": None}
     args = list(argv)
     i = 0
     while i < len(args):
@@ -1025,6 +1258,9 @@ def parse_dump_args(argv):
             i += 1
         elif a == "--install" and i + 1 < len(args):
             opts["install"] = args[i + 1]
+            i += 2
+        elif a == "--update" and i + 1 < len(args):
+            opts["update"] = args[i + 1]
             i += 2
         elif a == "--install-all":
             opts["install_all"] = True
@@ -1084,6 +1320,12 @@ def main(argv):
                         or row["id"] == opts["install"]:
                     app.install_row(row)
                     break
+        if opts["update"]:
+            for row in app.rows:
+                if row["name"] == opts["update"] \
+                        or row["id"] == opts["update"]:
+                    app.update_row(row)
+                    break
         if opts["install_all"]:
             app.install_all()
         if opts["check"]:
@@ -1101,6 +1343,7 @@ def main(argv):
         for line in plain(frame):
             print(line)
         return 0
+    app.mediated = True
     app.refresh()
     return run_interactive(app)
 

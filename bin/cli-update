@@ -27,6 +27,12 @@ Adapted from somacomarchy.preflight's apply verb
             `omarchy plugin add` itself runs after placing
             files. Loading the new QML takes a shell restart;
             the verdict names it (the manager's shape).
+  refresh   (v0.2.2) run the NEW tree's cli-install so the
+            installed copy in ~/.local/bin lands with the
+            tree — a current tree over a stale binary is a
+            stranded CLI (the binary answers verbs it never
+            learned while checks grade the tree), and this
+            apply is the path that created that state.
 
 Progress lines on stdout, then exactly one final verdict line.
 Every verdict — landed, already current, or refused — is also
@@ -188,7 +194,39 @@ def main(argv):
                         % (PID, rc, lib._tail(out)))
         say("enable: rescanPlugins + plugin enable")
 
-        return finish("verdict: updated plugin %s -> %s — restart "
+        # refresh: the installed copy (~/.local/bin) is the
+        # command the operator actually runs, and it is NOT
+        # the tree (v0.2.2). Before this step, a panel-side
+        # apply landed a current tree over a stale binary and
+        # nothing ever reconciled them: the stale binary kept
+        # answering — "unknown panel: container" from a 0.2.0
+        # binary under a 0.2.1 tree (founder's box,
+        # 2026-12-03) — while every check graded the tree and
+        # said current. The self-update sequence always paired
+        # apply with cli-install; the bare apply does now too,
+        # from the NEW tree, and the verdict states the
+        # outcome either way.
+        installer = os.path.join(target, "bin", "cli-install")
+        if not os.path.isfile(installer):
+            return finish(
+                "verdict: updated plugin %s -> %s — the "
+                "installed copy was NOT refreshed (the new "
+                "tree carries no cli-install); run the "
+                "panel's Install / Repair to refresh it"
+                % (from_version, to_version))
+        rc, out = lib.run_cmd(["bash", installer])
+        if rc != 0:
+            return finish(
+                "verdict: updated plugin %s -> %s — the "
+                "installed copy was NOT refreshed "
+                "(cli-install exit %s: %s); run the panel's "
+                "Install / Repair to refresh it"
+                % (from_version, to_version, rc,
+                   lib._tail(out)))
+        say("refresh: cli-install refreshed the installed "
+            "copy from the new tree")
+        return finish("verdict: updated plugin %s -> %s and "
+                      "the installed copy refreshed — restart "
                       "the shell to load it" % (from_version,
                                                 to_version))
     finally:

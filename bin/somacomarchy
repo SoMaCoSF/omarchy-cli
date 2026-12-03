@@ -108,7 +108,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -196,6 +196,100 @@ DOORLESS = {
     "theme": {"id": "somacomarchy.imbue-theme", "name": "Imbue Theme",
               "note": "design-only, nothing to install or open yet"},
 }
+
+# ---------------- one resolution table (v0.2.2) --------------
+# Name resolution is single-sourced from the fleet data.
+# PANELS above is demoted to what it always should have been:
+# the verb/door OVERLAY for the panels whose verbs break the
+# fleet convention (tessera's plugin-update, ryd's
+# ryd-plugin-update, the manager's probe/install pair). Every
+# plugin-route fleet entry resolves — by short name and by
+# full id — whether or not the overlay names it.
+#
+# Defect history: 0.2.0's table lacked the container, so
+# `update container` answered "unknown panel: container" on
+# the founder's box while the fleet data already carried the
+# row; 0.2.1 hand-added the row to the table, and any index
+# addition the table had not learned was refused the same way
+# (fixture-proven: list shows it, install installs it, check
+# / update / open refuse it, both name forms). An entry with
+# no overlay record gets the conventional verb names
+# (<short>-update-check / <short>-update); bin_path's
+# existence test decides whether they run or the contract's
+# verb-less fallbacks (clone-grade / generic apply) engage —
+# the same fallbacks a pre-contract install already gets.
+
+_TABLES = None
+
+
+def panel_tables():
+    """(records, id->key, canonical keys): every resolvable
+    panel. Overlay keys first (PANEL_ORDER), then
+    plugin-route fleet entries the overlay does not name,
+    keyed by the id's last segment; a short name already
+    taken (overlay or doorless) leaves the entry keyed by
+    its full id instead — a collision never silently
+    rebinds a name. An overlay key whose id tail differs
+    from it (ryd / removeyourdata, mem / imbuuid-mem) also
+    answers to the tail: the tail is the name the panel
+    itself carries, and refusing it would be the same trap
+    in miniature. Aliases resolve but are not canonical —
+    sweeps and menus list each panel once."""
+    global _TABLES
+    if _TABLES is not None:
+        return _TABLES
+    records, id2key, canonical = {}, {}, []
+    for key in PANEL_ORDER:
+        records[key] = PANELS[key]
+        id2key[PANELS[key]["id"]] = key
+        canonical.append(key)
+    for key in PANEL_ORDER:
+        seg = PANELS[key]["id"].split(".")[-1]
+        if seg != key and seg not in records \
+                and seg not in DOORLESS:
+            records[seg] = PANELS[key]
+    fleet, _src = load_fleet()
+    for entry in fleet:
+        pid = entry.get("id")
+        if not pid or pid in id2key:
+            continue
+        if entry_route(entry) != "plugin":
+            continue
+        short = pid.split(".")[-1]
+        key = short
+        if key in records or key in DOORLESS:
+            key = pid
+        records[key] = {"id": pid,
+                        "name": entry.get("name") or short,
+                        "door": "toggle",
+                        "check": "%s-update-check" % short,
+                        "update": "%s-update" % short,
+                        "fleet": True}
+        id2key[pid] = key
+        canonical.append(key)
+    _TABLES = (records, id2key, canonical)
+    return _TABLES
+
+
+def panel_keys():
+    """The canonical panel keys (aliases excluded): overlay
+    order first, then fleet-derived keys in index order."""
+    _records, _id2key, canonical = panel_tables()
+    return list(canonical)
+
+
+def record_for(key):
+    records, _id2key, _canonical = panel_tables()
+    return records[key]
+
+
+def _reset_panel_tables():
+    """A sweep's index refresh may name panels the cached
+    table has never seen; the next resolution rebuilds from
+    the refreshed data."""
+    global _TABLES
+    _TABLES = None
+
 
 READ = "read"
 ACT = "act"
@@ -417,6 +511,21 @@ def classify_versions(current, latest):
     return "current"
 
 
+def _same_bytes(path_a, path_b):
+    """Byte identity of two files (sha256); any read failure
+    is 'not the same' — the caller acts on the difference,
+    and a false difference costs an idempotent refresh,
+    never a missed one."""
+    def digest(path):
+        try:
+            with open(path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            return None
+    da, db = digest(path_a), digest(path_b)
+    return da is not None and da == db
+
+
 def _run(argv, timeout=300):
     try:
         proc = subprocess.run(argv, capture_output=True, text=True,
@@ -516,6 +625,7 @@ def refresh_fleet_index():
         pass  # the refreshed copy still grades; its stamp is
         # best-effort
     load_fleet()  # pick the refreshed copy up
+    _reset_panel_tables()
     return {"refreshed": True, "url": url, "head": head,
             "kind": "refreshed"}
 
@@ -571,7 +681,7 @@ def clone_grade(key, basis):
     a clone that is not this plugin). Every such outcome
     carries its reason in `error` — unknown is a stated
     reason, never a shrug."""
-    p = PANELS[key]
+    p = record_for(key)
     man = installed_manifest(p["id"]) or {}
     cur = man.get("version")
     out = {"state": None, "current": cur, "latest": None,
@@ -744,7 +854,7 @@ def run_action(ctx, action, target, argv, cls):
 
 
 def not_installed(ctx, action, key):
-    p = PANELS[key]
+    p = record_for(key)
     msg = ("%s is not installed (%s missing) — install it with: "
            "somacomarchy install %s"
            % (p["id"], plugin_dir(p["id"]), key))
@@ -755,26 +865,37 @@ def not_installed(ctx, action, key):
     return 1
 
 
+def _doorless(ctx, action, name, key):
+    p = DOORLESS[key]
+    msg = "%s (%s): %s" % (p["name"], p["id"], p["note"])
+    if not ctx.json:
+        print(msg)
+    emit(ctx, action, name, [], "no-door", None,
+         extra={"error": msg} if ctx.json else None)
+    return "doorless"
+
+
 def resolve_panel(ctx, action, name):
-    """Short name or full id -> short name; None + exit 2."""
-    if name in PANELS:
+    """Short name or full id -> panel key; None when the name
+    is no fleet panel at all. Single-sourced (panel_tables):
+    overlay keys, doorless names, and every plugin-route
+    fleet entry resolve, by short name and by full id."""
+    records, id2key, _c = panel_tables()
+    if name in records:
         return name
     if name in DOORLESS:
-        p = DOORLESS[name]
-        msg = "%s (%s): %s" % (p["name"], p["id"], p["note"])
-        if not ctx.json:
-            print(msg)
-        emit(ctx, action, name, [], "no-door", None,
-             extra={"error": msg} if ctx.json else None)
-        return "doorless"
-    for key, p in PANELS.items():
-        if p["id"] == name:
-            return key
+        return _doorless(ctx, action, name, name)
+    if name in id2key:
+        return id2key[name]
+    for key, p in DOORLESS.items():
+        if p["id"] == name \
+                or p["id"].split(".")[-1] == name:
+            return _doorless(ctx, action, name, key)
     return None
 
 
 def usage(stream):
-    stream.write(USAGE_TEXT)
+    stream.write(USAGE_TEXT % " ".join(panel_keys()))
 
 
 USAGE_TEXT = """usage: somacomarchy [--json] [--dry-run] [--actor <who>]
@@ -814,16 +935,18 @@ commands:
   list                                the fleet table, from the
                                       shipped fleet data; the
                                       CLI's own row marked [self]
-panels: conversation tessera ryd forma mem manager preflight cli
-        container
-        seat theme (fleet rows without a panel door)
+panels: %s
+        seat theme (fleet rows without a panel door; every
+        plugin-route fleet entry resolves by short name and
+        by full id — the table above is derived from the
+        fleet data, not hand-kept)
 """
 
 
 # ---------------- actions ----------------
 
 def act_open(ctx, key, action="open"):
-    p = PANELS[key]
+    p = record_for(key)
     if not installed_manifest(p["id"]):
         return not_installed(ctx, action, key)
     if p["door"] == "own":
@@ -863,7 +986,7 @@ def _grade_from_verb_output(key, out):
         return state, check
     rows = parsed.get("fleet")
     if isinstance(rows, list):
-        pid = PANELS[key]["id"]
+        pid = record_for(key)["id"]
         for row in rows:
             if not isinstance(row, dict) or row.get("id") != pid:
                 continue
@@ -913,10 +1036,11 @@ def emit_clone_grade(ctx, key, grade):
 
 
 def act_check_one(ctx, key):
-    p = PANELS[key]
+    p = record_for(key)
     if not installed_manifest(p["id"]):
         return not_installed(ctx, "check", key)
-    verb = bin_path(p["id"], p["check"])
+    verb = bin_path(p["id"], p["check"]) if p.get("check") \
+        else None
     if verb:
         if ctx.dry_run:
             if not ctx.json:
@@ -977,14 +1101,18 @@ def act_check(ctx, name):
     if name in (None, "all"):
         begin_sweep(ctx)
         codes = []
-        for key in PANEL_ORDER:
-            if installed_manifest(PANELS[key]["id"]):
+        for key in panel_keys():
+            if installed_manifest(record_for(key)["id"]):
                 codes.append(act_check_one(ctx, key))
             elif not ctx.json:
                 print("%s: not installed" % key)
         return 0 if all(c == 0 for c in codes) else 1
     key = resolve_panel(ctx, "check", name)
     if key is None:
+        # named like the other verbs name it (v0.2.2): a
+        # bare usage dump left the operator guessing which
+        # of his words was refused
+        print("unknown panel: %s" % name, file=sys.stderr)
         usage(sys.stderr)
         return 2
     if key == "doorless":
@@ -993,12 +1121,13 @@ def act_check(ctx, name):
 
 
 def act_update(ctx, key):
-    p = PANELS[key]
+    p = record_for(key)
     if p.get("self"):
         return act_update_self(ctx)
     if not installed_manifest(p["id"]):
         return not_installed(ctx, "update", key)
-    verb = bin_path(p["id"], p["update"])
+    verb = bin_path(p["id"], p["update"]) if p.get("update") \
+        else None
     if not verb:
         # The install predates the contract verbs: the
         # generic apply (the manager's proven path) updates
@@ -1020,7 +1149,7 @@ def act_update_generic(ctx, key):
     newer than the repo is never overwritten — the RYD
     rule); a branch checkout is refused by clone_grade
     itself, whose clone cannot speak for it."""
-    p = PANELS[key]
+    p = record_for(key)
     pid = p["id"]
     if ctx.actor.startswith("agent") and not ctx.human_present:
         verdict = ("refused: sensitive action requires human "
@@ -1232,9 +1361,75 @@ def act_update_self(ctx):
     steps[0].update({"state": state, "current": cur,
                      "latest": lat, "exit": proc.returncode})
     if state != "available":
+        # v0.2.2: a graded tree does not prove a current
+        # installed copy. The tree can land by the panel's
+        # bare apply (cli-update) while ~/.local/bin still
+        # runs the previous file — and the previous file then
+        # answers verbs it never learned, behind a check that
+        # keeps saying "current" (the founder's box,
+        # 2026-12-03: a 0.2.0 binary under a 0.2.1 tree,
+        # `update container` -> "unknown panel"). Reconcile
+        # here: when the running file differs from the tree's
+        # bin/somacomarchy, cli-install refreshes it and the
+        # verdict says so; when the bytes match, nothing to
+        # apply stands — with the match stated.
+        if state in ("current", "ahead"):
+            tree_cmd = os.path.join(plugin_dir(pid), "bin",
+                                    "somacomarchy")
+            running = os.path.realpath(__file__)
+            if os.path.isfile(tree_cmd) and not _same_bytes(
+                    running, tree_cmd):
+                install_bin = bin_path(pid, "cli-install")
+                if install_bin:
+                    steps[2]["argv"] = [install_bin]
+                    proc = run_step([install_bin],
+                                    capture=ctx.json)
+                    steps[2]["exit"] = proc.returncode
+                    used = [steps[0], steps[2]]
+                    if proc.returncode == 0:
+                        verdict = (
+                            "verdict: self-update: the plugin "
+                            "tree was already %s (%s), but the "
+                            "installed copy differed from the "
+                            "tree — cli-install refreshed it; "
+                            "%s" % (state, cur or "?",
+                                    SELF_NOTE))
+                        if not ctx.json:
+                            print(verdict)
+                            print("note: %s" % SELF_NOTE)
+                        emit(ctx, "update", "cli",
+                             [check_bin, install_bin], 0,
+                             verdict,
+                             extra={"steps": used,
+                                    "note": SELF_NOTE}
+                             if ctx.json else None)
+                        return 0
+                    verdict = (
+                        "self-update: the plugin tree is %s "
+                        "(%s) but the installed copy differs "
+                        "from it, and cli-install failed "
+                        "(exit %s) — the copy was not "
+                        "refreshed" % (state, cur or "?",
+                                       proc.returncode))
+                    if not ctx.json:
+                        print(verdict)
+                    emit(ctx, "update", "cli",
+                         [check_bin, install_bin],
+                         proc.returncode, verdict,
+                         extra={"steps": used}
+                         if ctx.json else None)
+                    return proc.returncode or 1
+        matched = state in ("current", "ahead") and os.path.isfile(
+            os.path.join(plugin_dir(pid), "bin",
+                         "somacomarchy")) and _same_bytes(
+                os.path.realpath(__file__),
+                os.path.join(plugin_dir(pid), "bin",
+                             "somacomarchy"))
         verdict = ("self-update: check state %s (%s -> %s) — "
-                   "nothing to apply"
-                   % (state, cur or "?", lat or "?"))
+                   "nothing to apply%s"
+                   % (state, cur or "?", lat or "?",
+                      "; the installed copy matches the tree"
+                      if matched else ""))
         if not ctx.json:
             print(verdict)
         emit(ctx, "update", "cli", [check_bin],
@@ -1317,15 +1512,15 @@ def act_install(ctx, name):
     operator's named intent and runs the add as asked."""
     if name == "all":
         return act_install_all(ctx)
+    records, id2key, _c = panel_tables()
     pid = key = None
-    if name in PANELS:
-        key, pid = name, PANELS[name]["id"]
+    if name in records:
+        key, pid = name, records[name]["id"]
     elif name in DOORLESS:
         key, pid = name, DOORLESS[name]["id"]
     else:
-        for k in PANEL_ORDER:
-            if PANELS[k]["id"] == name:
-                key, pid = k, name
+        if name in id2key:
+            key, pid = id2key[name], name
         if pid is None:
             for k, p in DOORLESS.items():
                 if p["id"] == name:
@@ -1346,7 +1541,7 @@ def act_install(ctx, name):
              extra={"error": msg} if ctx.json else None)
         return 2
     entry = fleet_entry(pid)
-    route = "plugin" if key in PANELS else entry_route(entry)
+    route = "plugin" if key in records else entry_route(entry)
     if route != "plugin":
         note = None
         for p in DOORLESS.values():
@@ -1411,9 +1606,7 @@ def act_install_all(ctx):
         emit(ctx, "install", "all", [], "no-data", None,
              extra={"error": msg} if ctx.json else None)
         return 1
-    by_id = {}
-    for k in PANEL_ORDER:
-        by_id[PANELS[k]["id"]] = k
+    records, by_id, _c = panel_tables()
     for k, p in DOORLESS.items():
         by_id[p["id"]] = k
     notes = {p["id"]: p["note"] for p in DOORLESS.values()}
@@ -1440,7 +1633,7 @@ def act_install_all(ctx):
                 stale.append({"id": pid, "key": key,
                               "installed": iv, "fleet": fv})
                 if not ctx.json:
-                    if key in PANELS:
+                    if key in records:
                         how = "somacomarchy update %s" % key
                     else:
                         how = "its panel's update verb"
@@ -1494,7 +1687,7 @@ def act_install_all(ctx):
             "the index)" % len(ahead)
     if stale:
         names = ", ".join("somacomarchy update %s" % s["key"]
-                          if s["key"] in PANELS
+                          if s["key"] in records
                           else s["id"] for s in stale)
         summary += " — stale rows update with: %s" % names
     if not ctx.json:
@@ -1576,9 +1769,7 @@ def act_list(ctx):
     own manifests. With no fleet data at all, the built-in
     table stands in (stated on the fleet-data line)."""
     fleet, src = load_fleet()
-    by_id = {}
-    for key in PANEL_ORDER:
-        by_id[PANELS[key]["id"]] = key
+    records, by_id, _c = panel_tables()
     for key, p in DOORLESS.items():
         by_id[p["id"]] = key
     rows = []
@@ -1597,7 +1788,7 @@ def act_list(ctx):
                     (man or {}).get("version") if man else None,
                 "repo": e.get("repo"),
                 "self": pid == "somacomarchy.cli",
-                "panel": key in PANELS,
+                "panel": key in records,
                 "route": entry_route(e),
             })
     else:
@@ -1692,19 +1883,20 @@ def menu(ctx):
         if raw in ("0", "q", "quit", "exit"):
             return 0
         if raw == "1":
-            items = [(PANELS[k]["name"], k) for k in PANEL_ORDER]
+            items = [(record_for(k)["name"], k)
+                     for k in panel_keys()]
             items += [(DOORLESS[k]["name"], k) for k in DOORLESS]
             key = _pick("Panels — open / toggle:", items)
-            if key in PANELS:
+            if key in panel_tables()[0]:
                 act_open(ctx, key)
             elif key in DOORLESS:
                 resolve_panel(ctx, "open", key)
         elif raw == "2":
             sub = _pick("Updates:", [("check all", "all")]
                         + [("check %s" % k, "check:" + k)
-                           for k in PANEL_ORDER]
+                           for k in panel_keys()]
                         + [("update %s" % k, "update:" + k)
-                           for k in PANEL_ORDER])
+                           for k in panel_keys()])
             if sub == "all":
                 act_check(ctx, "all")
             elif sub and sub.startswith("check:"):
@@ -1729,9 +1921,7 @@ def menu(ctx):
                 act_install_all(ctx)
             elif sub == "install":
                 fleet, _src = load_fleet()
-                by_id = {}
-                for k in PANEL_ORDER:
-                    by_id[PANELS[k]["id"]] = k
+                _records, by_id, _c = panel_tables()
                 offers = []
                 for e in fleet:
                     pid = e.get("id")

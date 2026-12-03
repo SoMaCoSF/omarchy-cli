@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # Ghost Catalog: SOM-DOC-11055 | somacomarchy.cli | SoMaCoSF
-"""Bootstrap test (v0.2.1): the founder's box runs the
-0.2.0 command. His path to 0.2.1 is the self-update that
+"""Bootstrap test (v0.2.1; re-proven at every release
+since): the founder's box runs the 0.2.0 command. His
+path to the current release is the self-update that
 0.2.0 already carries — `somacomarchy update --self`. This
 test proves that path: the 0.2.0 tree is taken from this
 repo's own history, installed into a fake HOME the way
 cli-install installs it, pointed at a stub remote carrying
-the current (0.2.1) tree, and its `update --self` must
+the current tree, and its `update --self` must
 land the new tree, refresh the installed command, and show
 the fleet row the old snapshot lacked (the container).
 

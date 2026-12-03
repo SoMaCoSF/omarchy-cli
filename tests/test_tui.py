@@ -299,6 +299,215 @@ def main():
     app.handle_key("q")
     check("q on the fleet view quits", app.quit)
 
+    # -- the update action (v0.2.2: the TUI had none) --
+    LIST2 = {"panels": [
+        {"name": "container", "id": "somacomarchy.container",
+         "fleetVersion": "0.2.0", "installedVersion": "0.1.0",
+         "panel": True, "self": False, "route": "plugin"},
+        {"name": "cli", "id": "somacomarchy.cli",
+         "fleetVersion": tui.TUI_VERSION,
+         "installedVersion": tui.TUI_VERSION,
+         "panel": True, "self": True, "route": "plugin"},
+        {"name": "preflight", "id": "somacomarchy.preflight",
+         "fleetVersion": "0.3.0", "installedVersion": None,
+         "panel": True, "self": False, "route": "plugin"},
+        {"name": "seat", "id": "somacomarchy.imbue-seat",
+         "fleetVersion": "1.0.0", "installedVersion": None,
+         "panel": False, "self": False, "route": "package"},
+    ]}
+
+    class UpdateRunner:
+        def __init__(self, fail=False, refuse=False):
+            self.calls = []
+            self.cmd = os.path.join(BIN, "somacomarchy")
+            self.fail = fail
+            self.refuse = refuse
+
+        def __call__(self, argv):
+            self.calls.append(list(argv))
+            if argv[0] == "list":
+                return LIST2, 0
+            if argv[0] == "update":
+                if self.refuse:
+                    return {"action": "update",
+                            "exit": "refused",
+                            "verdict": "refused: sensitive "
+                                       "action requires "
+                                       "human presence"}, 3
+                if self.fail:
+                    return {"action": "update", "exit": 1,
+                            "error": "the repo clone failed "
+                                     "(offline)"}, 1
+                return {"action": "update", "exit": 0,
+                        "verdict": "verdict: updated plugin "
+                                   "0.1.0 -> 0.2.0"}, 0
+            if argv[0] == "install":
+                return {"action": "install", "exit": 0}, 0
+            return None, 1
+
+    def make_app2(runner=None, mediated=False):
+        return tui.App(runner=runner or UpdateRunner(),
+                       fleet_entries=FLEET_ENTRIES,
+                       invocations=[], mediated=mediated)
+
+    app = make_app2()
+    app.refresh()
+    app.selected = 0  # container, installed-stale
+    app.handle_key("u")
+    check("u on an installed-stale row runs the command's "
+          "update verb",
+          ["update", "container"] in app.runner.calls
+          and app.status.startswith("updated container")
+          and "0.1.0 -> 0.2.0" in app.status,
+          str(app.runner.calls) + " | " + app.status)
+    app.selected = 1  # the cli row
+    app.handle_key("u")
+    check("u on the cli row runs the self-update",
+          ["update", "--self"] in app.runner.calls,
+          str(app.runner.calls))
+    app.selected = 2  # preflight, not installed
+    before = list(app.runner.calls)
+    app.handle_key("u")
+    check("u on a missing row runs nothing and points at i",
+          app.runner.calls == before
+          and "not installed — i installs it" in app.status,
+          app.status)
+    app.selected = 3  # seat, package-route
+    app.handle_key("u")
+    check("u on a package-route row runs nothing and names "
+          "the route",
+          app.runner.calls == before
+          and "package-route" in app.status, app.status)
+    app.selected = 0  # container, installed
+    app.handle_key("i")
+    check("i on an installed row now points at u",
+          "(u updates it)" in app.status, app.status)
+
+    app = make_app2(runner=UpdateRunner(fail=True))
+    app.refresh()
+    app.selected = 0
+    app.handle_key("u")
+    check("a failed update states the command's reason, "
+          "never a bare exit code",
+          "update container failed (exit 1)" in app.status
+          and "the repo clone failed (offline)"
+          in app.status, app.status)
+    app = make_app2(runner=UpdateRunner(refuse=True))
+    app.refresh()
+    app.selected = 0
+    app.handle_key("u")
+    check("a refused update states the gate's reason",
+          app.status.startswith("update container refused:")
+          and "human presence" in app.status, app.status)
+
+    # -- mediated actions: detached terminal, stated spawn --
+    import stat as _stat
+    med_root = tempfile.mkdtemp(prefix="somacomarchy-tui-med-")
+    try:
+        spawn_log = os.path.join(med_root, "spawn.log")
+        stub = os.path.join(med_root, "runner-stub")
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\necho "$@" >> %s\n' % spawn_log)
+        os.chmod(stub, 0o755)
+        os.environ["SOMACOMARCHY_TUI_RUNNER"] = stub
+
+        def spawned_text(needle=""):
+            # the detached child writes on its own schedule;
+            # wait briefly for the spawn to land
+            import time as _time
+            for _ in range(50):
+                if os.path.exists(spawn_log):
+                    with open(spawn_log) as f:
+                        text = f.read()
+                    if needle in text:
+                        return text
+                _time.sleep(0.1)
+            return text if os.path.exists(spawn_log) else ""
+
+        app = make_app2(mediated=True)
+        app.refresh()
+        app.selected = 0
+        app.handle_key("u")
+        spawned = spawned_text("update container")
+        check("mediated u spawns the typed command in a "
+              "detached terminal and runs nothing in-process",
+              "update container" in spawned
+              and not any(c[0] == "update"
+                          for c in app.runner.calls)
+              and "launched in a terminal" in app.status
+              and "press r to refresh" in app.status,
+              spawned + " | " + app.status)
+        app.selected = 2  # preflight, missing
+        app.handle_key("i")
+        spawned = spawned_text("install preflight")
+        check("mediated i spawns the install the same way",
+              "install preflight" in spawned
+              and "launched in a terminal" in app.status,
+              spawned + " | " + app.status)
+        os.environ["SOMACOMARCHY_TUI_RUNNER"] = os.path.join(
+            med_root, "no-such-runner")
+        app.selected = 0  # container, installed
+        app.handle_key("u")
+        check("a failed spawn states itself and names the "
+              "typed command — no silent fallback",
+              "could not launch a terminal" in app.status
+              and "run it by hand: somacomarchy update "
+                  "container" in app.status, app.status)
+    finally:
+        os.environ.pop("SOMACOMARCHY_TUI_RUNNER", None)
+        shutil.rmtree(med_root, ignore_errors=True)
+
+    # -- self-staleness on the face --
+    app = make_app2()
+    app.refresh()
+    check("a current TUI states no staleness",
+          app.self_stale_line() is None,
+          str(app.self_stale_line()))
+    LIST3 = {"panels": [
+        {"name": "cli", "id": "somacomarchy.cli",
+         "fleetVersion": "0.3.0",
+         "installedVersion": tui.TUI_VERSION,
+         "panel": True, "self": True, "route": "plugin"}]}
+
+    class StaleRunner(UpdateRunner):
+        def __call__(self, argv):
+            if argv[0] == "list":
+                return LIST3, 0
+            return UpdateRunner.__call__(self, argv)
+
+    app = make_app2(runner=StaleRunner())
+    app.refresh()
+    line = app.self_stale_line()
+    check("behind the index, the header states it with the "
+          "act that closes it",
+          line is not None and "this CLI is %s"
+          % tui.TUI_VERSION in line
+          and "fleet index serves 0.3.0" in line
+          and "update --self" in line, str(line))
+    text = frame_text(app)
+    check("the stale line renders in the header",
+          "fleet index serves 0.3.0" in text, text[:300])
+    LIST4 = {"panels": [
+        {"name": "cli", "id": "somacomarchy.cli",
+         "fleetVersion": tui.TUI_VERSION,
+         "installedVersion": "0.3.0",
+         "panel": True, "self": True, "route": "plugin"}]}
+
+    class TreeStaleRunner(UpdateRunner):
+        def __call__(self, argv):
+            if argv[0] == "list":
+                return LIST4, 0
+            return UpdateRunner.__call__(self, argv)
+
+    app = make_app2(runner=TreeStaleRunner())
+    app.refresh()
+    line = app.self_stale_line()
+    check("behind the installed tree (the box trap), the "
+          "header states that gap instead",
+          line is not None
+          and "plugin tree carries 0.3.0" in line
+          and "update --self refreshes" in line, str(line))
+
     # -- end-to-end frames against the carried stub HOME --
     root = tempfile.mkdtemp(prefix="somacomarchy-tui-test-")
     try:
@@ -343,6 +552,13 @@ def main():
         check("dump log tails the command's invocation log",
               "records" in p.stdout and "list" in p.stdout,
               p.stdout[:300])
+        p = dump("fleet", "--update", "forma")
+        check("dump --update runs the shown panel's update "
+              "verb end to end",
+              any(l.startswith("forma-update")
+                  for l in env.stub_lines())
+              and "updated forma" in p.stdout,
+              p.stdout[:300] + str(env.stub_lines()))
         p = dump("fleet", "--install-all")
         adds = [l for l in env.stub_lines()
                 if l.startswith("omarchy plugin add")]

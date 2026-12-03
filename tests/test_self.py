@@ -198,6 +198,58 @@ def main():
               and "nothing to apply" in p.stdout,
               p.stdout + str(env2.stub_lines()))
 
+        # -- the v0.2.2 trap: current tree, stale binary --
+        # The founder's box, 2026-12-03: the tree graded
+        # current while ~/.local/bin still ran the previous
+        # file, and "nothing to apply" left the stale binary
+        # answering verbs it never learned. Fixture: the
+        # installed tree carries a bin/somacomarchy whose
+        # bytes DIFFER from the running command's, with the
+        # check grading current -> the self-update must run
+        # cli-install (and only it) and say why.
+        root3 = os.path.join(root, "trap")
+        os.makedirs(root3)
+        env3 = Env(root3, state="current")
+        pdir3 = os.path.join(env3.home, ".config", "omarchy",
+                             "plugins", "somacomarchy.cli")
+        with open(CLI, "rb") as f:
+            running_bytes = f.read()
+        write(os.path.join(pdir3, "bin", "somacomarchy"),
+              running_bytes.decode("utf-8", "replace")
+              + "\n# the previous release's file\n")
+        open(env3.log, "w").close()
+        p = env3.run(["update", "cli"])
+        check("current tree + differing installed copy: "
+              "cli-install runs, apply does not",
+              p.returncode == 0
+              and env3.stub_lines() == ["cli-update-check",
+                                        "cli-install"]
+              and "installed copy differed from the tree"
+              in p.stdout,
+              "rc=%s out=%s lines=%s" % (
+                  p.returncode, p.stdout[-400:],
+                  env3.stub_lines()))
+
+        # -- current tree, matching copy: the plain verdict,
+        #    with the match stated --
+        root4 = os.path.join(root, "matched")
+        os.makedirs(root4)
+        env4 = Env(root4, state="current")
+        pdir4 = os.path.join(env4.home, ".config", "omarchy",
+                             "plugins", "somacomarchy.cli")
+        write(os.path.join(pdir4, "bin", "somacomarchy"),
+              running_bytes.decode("utf-8"))
+        open(env4.log, "w").close()
+        p = env4.run(["update", "cli"])
+        check("current tree + matching copy: nothing runs, "
+              "the match is stated",
+              p.returncode == 0
+              and env4.stub_lines() == ["cli-update-check"]
+              and "nothing to apply" in p.stdout
+              and "installed copy matches the tree"
+              in p.stdout,
+              p.stdout + str(env4.stub_lines()))
+
         print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
         return 1 if FAIL else 0
     finally:

@@ -563,6 +563,170 @@ rows are the command's, whole.
   `bin/somacomarchy` sha256 is `39480a94…` and
   `bin/clitui.py` is `063b0789…`.
 
+## v0.2.2 — one resolution table, a TUI update action, and the stale-binary trap
+
+Device report, founder, 2026-12-03 ~00:17 PT: *"i cant
+install update container from the tui"* — followed at
+00:19 PT by the screenshot that pinned it:
+`somacomarchy update container` → **"unknown panel:
+container"** + a usage dump, on a box whose CLI check
+graded current at 0.2.1. Diagnosed before any fix, with
+fixtures (a stub HOME, container 0.1.0 installed with its
+real verb names, stub `omarchy` on PATH):
+
+**A — the device symptom is the 0.2.0 binary's, verbatim.**
+The 0.2.0 command extracted from git (766c455) against
+the fixture answers `update container` with rc=2 and
+`unknown panel: container` — its resolution table (and
+its shipped fleet.json) had never learned the container.
+The shipped 0.2.1 source resolves the container: the row
+was hand-added to the table at 0.2.1. So the box's
+running binary behaved as 0.2.0 under a tree that graded
+0.2.1 — see the trap, below.
+
+**B — the defect class is alive in 0.2.1: resolution was
+a second, hand-kept table.** `list` and `install` are
+fleet-driven; `check` / `update` / `open` resolved
+against PANELS only. Fixture proof on the 0.2.1 bytes: a
+fleet entry the table never learned (`somacomarchy.
+newpanel`, installed, conventional stub verbs) is shown
+by `list`, installed by `install`, and refused by
+`check`, `update`, and `open` — by short name AND by full
+id, rc=2 + usage each time. The next index addition would
+re-break the founder in exactly the founder-visible way.
+
+**C — the trap that made A stable: a current tree over a
+stale binary, self-concealing.** `act_update_self`, when
+its check graded `current`, returned "nothing to apply"
+and never ran cli-install. The tree can land by the
+panel's bare apply (cli-update replaces the tree; nothing
+refreshes ~/.local/bin), after which: the check grades
+the TREE and says current; `update --self` says nothing
+to apply; the stale binary keeps answering every verb —
+including verbs it never learned. No surface stated the
+divergence. (The box's exact binary state is the box's;
+this mechanism is proven in the source and reproduced in
+the suite — the tree-current/binary-stale fixture below.)
+
+**D — the TUI had no update action at all.** Its keys
+invoke list / check / install only: Ctrl+U checks, `i` on
+an installed row answers "already installed — not
+re-added", and no key reaches the command's update verb
+(fixture: pressing u / U / Ctrl+Shift+U over an
+installed-stale container produced zero update
+invocations). What install it does run, it runs
+in-process under its raw terminal with a 120 s runner
+timeout — the fleet's install-class acts elsewhere
+(tessera-deps, container-fleet, the preflight heals) are
+terminal-mediated. And the TUI never stated its own
+staleness: a stale face presented exactly like a fleet
+failure.
+
+### The fixes
+
+**One resolution table (the brief's core).** `panel_
+tables()` derives every resolvable panel from the fleet
+data: PANELS is demoted to the verb/door OVERLAY for the
+convention-breaking panels (tessera's `plugin-update`,
+ryd's `ryd-plugin-update`, the manager's probe/install
+pair). Every plugin-route fleet entry resolves — by
+short name and by full id — for check, update, and open;
+an entry with no overlay record gets the conventional
+verb names (`<short>-update-check` / `<short>-update`),
+and bin_path's existence test decides whether they run
+or the 0.2.1 verb-less fallbacks (clone-grade / generic
+apply) engage. Overlay nicknames AND id tails both
+resolve (ryd / removeyourdata, mem / imbuuid-mem — the
+regression suite caught the tails refusing on the first
+run), as do the doorless tails (imbue-seat / imbue-theme
+alongside seat / theme); aliases never double-list in
+sweeps or menus. `check`'s unknown-name refusal now
+names the panel like the other verbs do. The usage
+text's panels line is derived from the same table.
+Pinned by tests/test_resolution.py: for EVERY entry in
+the shipped fleet.json, check and update resolve in both
+name forms (typed not-installed / route-named answers,
+never the usage error), a non-entry still earns
+"unknown panel", and the fleet-only fixture entry
+grades, sweeps, and dry-run-updates through its
+conventional verbs.
+
+**The self-update reconciles the installed copy.** On a
+`current` / `ahead` grade, `update --self` now compares
+the running file's bytes with the tree's
+bin/somacomarchy: a difference runs cli-install (the
+apply step does not run — there is nothing to apply) and
+the verdict says *"the installed copy differed from the
+tree — cli-install refreshed it"*; a match keeps the old
+verdict with *"; the installed copy matches the tree"*
+stated. And the seam that created the state is closed at
+its source: **cli-update (the bare apply) now runs the
+new tree's cli-install as its final step**, its verdict
+stating the refresh outcome either way — a panel-side
+update can no longer land a tree the binary never
+follows. Recovery for a box already in the trap: run the
+tree's bin/cli-install once (or the panel's Install /
+Repair), after which `update container` resolves; from
+0.2.2 on, `update --self` heals the divergence itself.
+
+**The TUI gains its update action.** `u` (Fleet and
+Detail) runs the command's update verb for the row —
+`update --self` for the cli row — and `--dump --update
+<name>` is its scripted form. Interactively, install /
+update / install-all are **mediated**: they spawn the
+typed command in a detached terminal (xdg-terminal-exec,
+the bash stays open on the verdict, start_new_session;
+SOMACOMARCHY_TUI_RUNNER overrides the launcher, the
+CONTAINER_FLEET_RUNNER convention), the status line
+states the spawn and the refresh key, and a failed spawn
+states itself plus the typed command that does the act
+by hand — no silent in-process fallback. In --dump and
+in tests the actions run in-process through the runner,
+receipted as before. **Self-staleness is on the face:**
+the header gains a gold line when the running TUI is
+behind the index's cli row (*"this CLI is X — the fleet
+index serves Y: select the cli row and press u"*) or
+behind the installed plugin tree (*"the installed plugin
+tree carries Y: somacomarchy update --self refreshes the
+installed copy"* — the trap, named where the operator
+looks first). **No silent failures:** refused and failed
+install/update statuses carry the command's own verdict
+/ error text, and `i` on an installed row now points at
+`u`.
+
+### Tests (v0.2.2)
+
+- tests/test_resolution.py (new): 13 checks — the
+  fleet-wide resolution contract above, both name forms,
+  nickname + tail aliases, the unknown-name control, the
+  fleet-only entry end to end (grade, sweep membership,
+  dry-run update executing nothing, generic-toggle open,
+  list panel=true).
+- tests/test_self.py: +2 — the trap fixture (current
+  tree, differing copy → cli-install runs, apply does
+  not, the divergence is stated) and the matched fixture
+  (nothing runs, the match is stated). 16/16.
+- tests/test_tui.py: +15 — the u action (per-row verb,
+  the self spelling, missing/package statements, the
+  i→u pointer), failure and refusal reasons carried,
+  mediated spawns for u and i (the typed line lands in
+  the stub runner's log, nothing runs in-process), the
+  failed-spawn statement, both self-staleness lines
+  rendered in the header, and the e2e `--dump --update
+  forma` running the real stub verb. 47/47.
+- Carried suites unchanged in shape: run_tests 41/41,
+  fleetfix 27/27, plugin 14/14 (version pins moved to
+  0.2.2; the shipped-data pin still reads 11 entries),
+  install 15/15, bootstrap 7/7 (0.2.0's self-update
+  carries the fixture box to 0.2.2, container row and
+  all). Total on the shipped bytes: **180 checks, all
+  green** — and the same total again from a fresh clone
+  of the pushed repo.
+- `bin/somacomarchy` sha256 `e53c70d7…`, `bin/clitui.py`
+  `105b2b02…`, `bin/cli-update` `6de977d5…` at 0.2.2.
+  The fleet index row bump is the parent agent's act, as
+  before.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —
@@ -594,3 +758,19 @@ rows are the command's, whole.
   the snapshot's age print on the sweep's face, and the
   sweep proceeds — the founder sees the staleness instead
   of being governed by it silently.
+- v0.2.2's mediated TUI actions are suite-proven against
+  a stub launcher; the real xdg-terminal-exec spawn on
+  the box is UNVERIFIED until the founder presses u there
+  (the fleet's pattern is device-proven via tessera-deps
+  and container-fleet; this face's use of it is new). A
+  box already in the stale-binary trap cannot heal
+  through its own stale binary's `update --self` — the
+  one-time recovery is the tree's bin/cli-install (or the
+  panel's Install / Repair); 0.2.2's self-update and
+  cli-update then keep tree and copy reconciled on every
+  later path.
+- The resolution table derives from the fleet data the
+  command loads at run time; a box whose fleet data is
+  the stale shipped snapshot resolves the snapshot's
+  fleet (the sweeps refresh first, and list states the
+  data's provenance and age — the D3 discipline, kept).
