@@ -137,7 +137,7 @@ def main():
               "rc=%s adds=%s out=%s" % (p.returncode, env.adds(),
                                         p.stdout))
         check("installed entries are stated, never re-added",
-              "beta: already installed" in p.stdout
+              "beta: already current" in p.stdout
               and not any("beta" in a for a in env.adds()),
               p.stdout)
         check("package-route entries are named, never "
@@ -145,16 +145,21 @@ def main():
               "seat: package route" in p.stdout
               and not any("seat" in a for a in env.adds()),
               p.stdout)
-        check("the sweep summarizes itself",
-              "install all: 3 added, 1 already installed, "
-              "1 package-route, 0 failed" in p.stdout,
+        check("the sweep summarizes itself — the v0.2.1 "
+              "truthful counts (added / already current / "
+              "present but stale)",
+              "install all: 3 added, 1 already current, "
+              "0 present but stale, 1 package-route, "
+              "0 failed" in p.stdout,
               p.stdout)
         inv = [r for r in env.invocations()
                if r["action"] == "install"]
-        check("each add is receipted in the invocation log",
+        check("each add is receipted in the invocation log, "
+              "and the sweep's own receipt closes it",
               [r["target"] for r in inv]
-              == ["alpha", "cli", "gamma"]
-              and all(r["exit"] == 0 for r in inv),
+              == ["alpha", "cli", "gamma", "all"]
+              and all(r["exit"] == 0 for r in inv)
+              and "3 added" in (inv[-1]["verdict"] or ""),
               str(inv))
 
         # -- single install of a package-route entry refuses

@@ -346,12 +346,16 @@ def main():
         p = dump("fleet", "--install-all")
         adds = [l for l in env.stub_lines()
                 if l.startswith("omarchy plugin add")]
-        check("dump --install-all adds only the one missing "
-              "plugin-route entry — the CLI itself — and no "
-              "package-route row",
+        check("dump --install-all adds only the missing "
+              "plugin-route entries — the CLI itself and the "
+              "container (in the index since v0.2.1's data "
+              "refresh) — and no package-route row",
               adds == ["omarchy plugin add "
                        "https://github.com/SoMaCoSF/omarchy-cli "
-                       "--enable"], str(adds))
+                       "--enable",
+                       "omarchy plugin add "
+                       "https://github.com/SoMaCoSF/"
+                       "omarchy-container --enable"], str(adds))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

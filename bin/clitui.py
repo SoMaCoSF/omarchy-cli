@@ -62,7 +62,7 @@ import os
 import subprocess
 import sys
 
-TUI_VERSION = "0.2.0"
+TUI_VERSION = "0.2.1"
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -331,34 +331,16 @@ class App:
                     "self": bool(p.get("self")),
                     "route": route,
                 })
-        seen = {r["id"] for r in rows}
-        for e in self.entries():
-            if e.get("id") in seen or not e.get("id"):
-                continue
-            man = None
-            mpath = os.path.join(PLUGINS_DIR, e["id"],
-                                 "manifest.json")
-            if os.path.isfile(mpath):
-                try:
-                    with open(mpath) as f:
-                        man = json.load(f)
-                except (OSError, ValueError):
-                    man = None
-            rows.append({
-                "name": e["id"].split(".")[-1],
-                "id": e["id"],
-                "fleetVersion": e.get("version"),
-                "installedVersion":
-                    (man or {}).get("version") if man else None,
-                "repo": e.get("repo"),
-                "repoState": e.get("status"),
-                "note": e.get("note"),
-                "panel": False,
-                "self": e["id"] == "somacomarchy.cli",
-                "route": "plugin" if (e.get("install") or "")
-                         .startswith("omarchy plugin add")
-                         else "package",
-            })
+        # One probe path (v0.2.1): the rows are the command's
+        # list rows, whole. An earlier build appended rows for
+        # fleet entries the list had not returned, reading
+        # their manifests itself — a second derivation of the
+        # same truth, and the surfaces disagreed on the box
+        # ("details says installed but menu doesn't"). The
+        # fleet entries here now supply only data (repo,
+        # status, note — merged above); install state,
+        # installed version, and grade are the command's
+        # probe result or they are not shown.
         self.rows = rows
         if self.selected >= len(rows):
             self.selected = max(0, len(rows) - 1)
@@ -372,7 +354,7 @@ class App:
         Returns the grade dict stored on the row."""
         obj, code = self.runner(["check", row["name"]])
         grade = {"state": None, "current": None, "latest": None,
-                 "verdict": None}
+                 "verdict": None, "basis": None}
         if obj:
             if obj.get("exit") == "not-installed":
                 grade["state"] = "not installed"
@@ -382,6 +364,8 @@ class App:
             if isinstance(check, dict):
                 grade["current"] = check.get("current")
                 grade["latest"] = check.get("latest")
+                grade["basis"] = check.get("basis")
+            grade["basis"] = grade["basis"] or obj.get("basis")
             grade["verdict"] = obj.get("verdict")
             if obj.get("error"):
                 grade["verdict"] = obj["error"]
@@ -457,18 +441,43 @@ class App:
     def install_all(self):
         """The sweep, through the command's `install all`:
         states are re-read afterwards — the box, via the
-        command's list, is the truth about what landed."""
+        command's list, is the truth about what landed. The
+        status line tells the whole truth (v0.2.1): "complete"
+        is claimed only when every plugin-route row is
+        present AND current; rows the index has moved past
+        are named as out of step, never folded into a
+        completion claim."""
         _obj, code = self.runner(["install", "all"])
         self._invocations = None
         self.refresh()
-        if code == 0:
-            self.status = "install all complete — every " \
-                          "plugin-route row present is the " \
-                          "command's own doing"
-        else:
+        plugin_rows = [r for r in self.rows
+                       if r.get("route") == "plugin"]
+        missing = [r["name"] for r in plugin_rows
+                   if not r.get("installedVersion")]
+        outstep = [r["name"] for r in plugin_rows
+                   if r.get("installedVersion")
+                   and r.get("fleetVersion")
+                   and r["installedVersion"]
+                   != r["fleetVersion"]]
+        if code != 0:
             self.status = "install all exited %s — rows " \
                           "refreshed, states are the truth" \
                           % code
+        elif missing:
+            self.status = "install all done — %d plugin-route" \
+                          " row(s) still missing (%s)" % (
+                              len(missing), ", ".join(missing))
+        elif outstep:
+            self.status = "install all done — every " \
+                          "plugin-route row is present; %d " \
+                          "out of step with the index (%s) — " \
+                          "update them per-row (the command's " \
+                          "update verb)" % (
+                              len(outstep), ", ".join(outstep))
+        else:
+            self.status = "install all complete — every " \
+                          "plugin-route row present and " \
+                          "current"
 
     def selected_row(self):
         if not self.rows:
@@ -754,6 +763,9 @@ def render_detail(app, width):
             lines.append([span("check     %s -> %s" % (
                 grade.get("current") or "?",
                 grade.get("latest") or "?"))])
+        if grade.get("basis"):
+            lines.append([span("basis     %s" % grade["basis"],
+                               DIM)])
         if grade.get("verdict"):
             for wl in wrap("verdict   %s" % grade["verdict"],
                            width):

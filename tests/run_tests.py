@@ -128,6 +128,13 @@ class Env:
         self.env["HOME"] = self.home
         self.env["PATH"] = self.stubbin + ":" + self.env["PATH"]
         self.env["STUB_LOG"] = self.log
+        # Hermetic sweeps (v0.2.1): check-all / install-all
+        # refresh the fleet index first; in this suite the
+        # refresh target is a nonexistent local path, so it
+        # fails fast and the sweeps proceed on the shipped
+        # snapshot, as they are specified to.
+        self.env["SOMACOMARCHY_INDEX_REPO_URL"] = os.path.join(
+            root, "no-such-index-repo")
         self.env["XDG_STATE_HOME"] = os.path.join(
             self.home, ".local", "state")
         self.inv_log = os.path.join(

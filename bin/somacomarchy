@@ -102,11 +102,13 @@ a defect.
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -178,9 +180,15 @@ PANELS = {
         # act_update_self.
         "self": True,
     },
+    "container": {
+        "id": "somacomarchy.container", "name": "Container",
+        "door": "own",
+        "check": "container-update-check",
+        "update": "container-update",
+    },
 }
 PANEL_ORDER = ["conversation", "tessera", "ryd", "forma", "mem",
-               "manager", "preflight", "cli"]
+               "manager", "preflight", "cli", "container"]
 # Fleet rows with no panel door (fleet.json: repo null).
 DOORLESS = {
     "seat": {"id": "somacomarchy.imbue-seat", "name": "Imbue Seat",
@@ -232,27 +240,110 @@ def mint_invocation_uuid(record):
 
 # ---------------- fleet data ----------------
 
+SUPER_REPO_URL = "https://github.com/SoMaCoSF/somacomarchy-plugins"
+
+# Provenance of the fleet data the last load_fleet() returned:
+# {"path", "kind", "ageSeconds", "head"} — kind is env |
+# refreshed | snapshot | seed | none. The surfaces that state
+# provenance (list's footer, the sweeps) read it from here, so
+# every surface names the same data it rendered.
+LAST_FLEET_INFO = {"path": None, "kind": "none",
+                   "ageSeconds": None, "head": None}
+
+
+def _read_json_file(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _read_fleet_file(path):
+    data = _read_json_file(path)
+    return data if isinstance(data, list) else None
+
+
+def _file_age(path):
+    try:
+        return max(0, int(time.time() - os.path.getmtime(path)))
+    except OSError:
+        return None
+
+
+def format_age(seconds):
+    if seconds is None:
+        return "unknown age"
+    if seconds < 90:
+        return "%ds" % seconds
+    if seconds < 5400:
+        return "%dm" % (seconds // 60)
+    if seconds < 172800:
+        return "%dh" % (seconds // 3600)
+    return "%dd" % (seconds // 86400)
+
+
+def index_dir():
+    return os.path.join(STATE_DIR, "index")
+
+
+def index_meta_path():
+    return os.path.join(STATE_DIR, "index-meta.json")
+
+
 def load_fleet():
-    """fleet.json: $SOMACOMARCHY_FLEET_JSON, then beside this
-    script (the installer copies it next to the binary), then the
-    installed manager's bundled fleet.seed.json."""
-    candidates = []
+    """The fleet data, freshest copy wins: $SOMACOMARCHY_FLEET_JSON
+    (an explicit naming of the data — it always governs), then
+    the refreshed index copy in the state dir and the shipped
+    snapshot beside this script, freshest first (the index
+    copy's fetch time against the snapshot's write time), then
+    the installed manager's bundled fleet.seed.json. Sets
+    LAST_FLEET_INFO so the provenance every surface states is
+    the provenance of the data it actually rendered."""
+    global LAST_FLEET_INFO
     env = os.environ.get("SOMACOMARCHY_FLEET_JSON")
-    if env:
-        candidates.append(env)
-    here = os.path.dirname(os.path.realpath(__file__))
-    candidates.append(os.path.join(here, "fleet.json"))
-    candidates.append(os.path.join(
-        PLUGINS_DIR, "somacomarchy.manager", "fleet.seed.json"))
-    for path in candidates:
-        if os.path.isfile(path):
-            try:
-                with open(path) as f:
-                    data = json.load(f)
-                if isinstance(data, list):
-                    return data, path
-            except (OSError, ValueError):
-                continue
+    if env and os.path.isfile(env):
+        data = _read_fleet_file(env)
+        if data is not None:
+            LAST_FLEET_INFO = {"path": env, "kind": "env",
+                               "ageSeconds": _file_age(env),
+                               "head": None}
+            return data, env
+    timed = []
+    ipath = os.path.join(index_dir(), "fleet.json")
+    if os.path.isfile(ipath):
+        meta = _read_json_file(index_meta_path()) or {}
+        timed.append((meta.get("fetchedAt") or 0, "refreshed",
+                      ipath, meta.get("head")))
+    spath = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                         "fleet.json")
+    if os.path.isfile(spath):
+        try:
+            timed.append((os.path.getmtime(spath), "snapshot",
+                          spath, None))
+        except OSError:
+            pass
+    timed.sort(key=lambda item: item[0], reverse=True)
+    for stamp, kind, path, head in timed:
+        data = _read_fleet_file(path)
+        if data is not None:
+            LAST_FLEET_INFO = {
+                "path": path, "kind": kind,
+                "ageSeconds": max(0, int(time.time() - stamp))
+                if stamp else None,
+                "head": head}
+            return data, path
+    seed = os.path.join(PLUGINS_DIR, "somacomarchy.manager",
+                        "fleet.seed.json")
+    if os.path.isfile(seed):
+        data = _read_fleet_file(seed)
+        if data is not None:
+            LAST_FLEET_INFO = {"path": seed, "kind": "seed",
+                               "ageSeconds": _file_age(seed),
+                               "head": None}
+            return data, seed
+    LAST_FLEET_INFO = {"path": None, "kind": "none",
+                       "ageSeconds": None, "head": None}
     return [], None
 
 
@@ -284,6 +375,249 @@ def bin_path(panel_id, verb):
     return path if os.path.isfile(path) else None
 
 
+# ---------------- versions, git, clones ----------------
+
+def compare_versions(a, b):
+    """Dotted-numeric compare: -1, 0, 1, or None when either
+    side is not a dotted-numeric version (unorderable is
+    unknown, never a guess — the contract's compare rule,
+    SOM-DOC-11016; the same rule updatelib grades by)."""
+    def parts(v):
+        if not isinstance(v, str) or not v:
+            return None
+        out = []
+        for piece in v.strip().lstrip("v").split("."):
+            m = re.match(r"^(\d+)", piece)
+            if not m:
+                return None
+            out.append(int(m.group(1)))
+        return out
+    pa, pb = parts(a), parts(b)
+    if pa is None or pb is None:
+        return None
+    n = max(len(pa), len(pb))
+    pa += [0] * (n - len(pa))
+    pb += [0] * (n - len(pb))
+    if pa < pb:
+        return -1
+    if pa > pb:
+        return 1
+    return 0
+
+
+def classify_versions(current, latest):
+    """current|available|ahead|unknown from two versions."""
+    cmp = compare_versions(current, latest)
+    if cmp is None:
+        return "unknown"
+    if cmp < 0:
+        return "available"
+    if cmp > 0:
+        return "ahead"
+    return "current"
+
+
+def _run(argv, timeout=300):
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=timeout)
+        return proc.returncode, (proc.stdout or "") \
+            + (proc.stderr or "")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+
+
+def _tail(text, limit=200):
+    text = (text or "").strip()
+    return text[-limit:] if text else ""
+
+
+def clone_or_pull(url, dest):
+    """Clone url into dest, or pull when dest already clones
+    it. A dest whose origin names a different repo is
+    re-cloned. Returns (ok, error)."""
+    if os.path.isdir(os.path.join(dest, ".git")):
+        rc, out = _run(["git", "-C", dest, "remote", "get-url",
+                        "origin"])
+        if rc == 0 and out.strip() == url:
+            rc, out = _run(["git", "-C", dest, "pull", "--ff-only"],
+                           timeout=180)
+            if rc == 0:
+                return True, None
+            return False, "git pull failed (exit %s): %s" \
+                % (rc, _tail(out))
+        shutil.rmtree(dest, ignore_errors=True)
+    elif os.path.exists(dest):
+        shutil.rmtree(dest, ignore_errors=True)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    rc, out = _run(["git", "clone", "--quiet", url, dest])
+    if rc == 0:
+        return True, None
+    return False, "git clone failed (exit %s): %s" % (rc, _tail(out))
+
+
+def git_head(path):
+    if not os.path.isdir(os.path.join(path, ".git")):
+        return None
+    rc, out = _run(["git", "-C", path, "rev-parse", "--short",
+                    "HEAD"])
+    return out.strip() if rc == 0 and out.strip() else None
+
+
+def git_branch(path):
+    """The checkout's branch, or None (not a checkout, git
+    absent, detached head — all read as 'no branch claim')."""
+    if not os.path.isdir(os.path.join(path, ".git")):
+        return None
+    rc, out = _run(["git", "-C", path, "rev-parse",
+                    "--abbrev-ref", "HEAD"])
+    if rc != 0:
+        return None
+    branch = out.strip()
+    return branch if branch and branch != "HEAD" else None
+
+
+# ---------------- the fleet index refresh ----------------
+
+def super_repo_url():
+    return os.environ.get("SOMACOMARCHY_INDEX_REPO_URL",
+                          SUPER_REPO_URL)
+
+
+def refresh_fleet_index():
+    """Clone/pull the super repo (the fleet index) into the
+    state dir, so the sweeps grade against the index as it
+    stands, not the shipped snapshot. Returns an info dict;
+    never raises. When the operator named the fleet data
+    themselves ($SOMACOMARCHY_FLEET_JSON), no refresh runs —
+    the named data governs, and the info says so."""
+    if os.environ.get("SOMACOMARCHY_FLEET_JSON"):
+        return {"refreshed": False, "kind": "env",
+                "note": "fleet data named by "
+                        "SOMACOMARCHY_FLEET_JSON — no index "
+                        "refresh; the named data governs"}
+    load_fleet()  # LAST_FLEET_INFO = the fallback's provenance
+    url = super_repo_url()
+    ok, err = clone_or_pull(url, index_dir())
+    if not ok:
+        info = {"refreshed": False,
+                "kind": LAST_FLEET_INFO["kind"],
+                "ageSeconds": LAST_FLEET_INFO["ageSeconds"],
+                "path": LAST_FLEET_INFO["path"],
+                "error": err}
+        return info
+    head = git_head(index_dir())
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(index_meta_path(), "w") as f:
+            json.dump({"fetchedAt": int(time.time()),
+                       "head": head, "url": url}, f)
+    except OSError:
+        pass  # the refreshed copy still grades; its stamp is
+        # best-effort
+    load_fleet()  # pick the refreshed copy up
+    return {"refreshed": True, "url": url, "head": head,
+            "kind": "refreshed"}
+
+
+def begin_sweep(ctx):
+    """Every sweep (check all, install all) refreshes the
+    fleet index first. A failed refresh never stops the
+    sweep: it proceeds on the snapshot, with the snapshot's
+    kind and age stated in the output — a stale snapshot
+    never silently governs."""
+    info = refresh_fleet_index()
+    ctx.fleet_index = info
+    if not ctx.json:
+        if info.get("refreshed"):
+            print("fleet index: refreshed from %s @ %s — the "
+                  "sweep grades against it"
+                  % (info["url"], info.get("head") or "?"))
+        elif info.get("kind") == "env":
+            print("fleet index: %s" % info["note"])
+        else:
+            print("fleet index: refresh failed (%s) — "
+                  "proceeding on the %s copy (age %s)"
+                  % (info.get("error") or "no answer",
+                     info.get("kind") or "snapshot",
+                     format_age(info.get("ageSeconds"))))
+    return info
+
+
+# ---------------- the clone-grade (the check's fallback) ----
+
+CLONE_BASIS_VERBLESS = ("graded from clone; the installed copy "
+                        "predates the check verb")
+CLONE_BASIS_UNGRADED = ("graded from clone; the installed check "
+                        "verb did not grade this panel")
+CLONE_BASIS_GENERIC = ("graded from clone; the installed copy "
+                       "predates its update verb")
+
+
+def clone_dir_for(panel_id):
+    return os.path.join(STATE_DIR, "clones", panel_id)
+
+
+def clone_grade(key, basis):
+    """Grade one installed panel from a fresh clone of its own
+    repo — the contract's own authority (SOM-DOC-11016:
+    installed manifest vs published manifest), used when the
+    installed tree cannot grade itself. Returns a dict:
+    {state, current, latest, basis, error, argv}. state is
+    None when no grade could be made at all (the clone
+    failed); state is "unknown" when bytes were read but no
+    honest grade follows (a branch checkout the default-branch
+    clone cannot speak for, versions that cannot be ordered,
+    a clone that is not this plugin). Every such outcome
+    carries its reason in `error` — unknown is a stated
+    reason, never a shrug."""
+    p = PANELS[key]
+    man = installed_manifest(p["id"]) or {}
+    cur = man.get("version")
+    out = {"state": None, "current": cur, "latest": None,
+           "basis": basis, "error": None, "argv": []}
+    entry = fleet_entry(p["id"])
+    repo = (entry or {}).get("repo")
+    if not repo:
+        out["error"] = "%s has no fleet repo to grade against" \
+            % p["id"]
+        return out
+    dest = clone_dir_for(p["id"])
+    out["argv"] = ["git", "clone", repo, dest]
+    ok, err = clone_or_pull(repo, dest)
+    if not ok:
+        out["error"] = "the repo clone failed (%s) — no grade " \
+            "could be made" % err
+        return out
+    clone_man = _read_json_file(os.path.join(dest,
+                                             "manifest.json"))
+    if not isinstance(clone_man, dict):
+        out["error"] = "the clone of %s carried no readable " \
+            "manifest.json" % repo
+        return out
+    if clone_man.get("id") != p["id"]:
+        out["error"] = "the cloned repo's manifest id is %r, " \
+            "not %r — refusing to grade from a mismatched clone" \
+            % (clone_man.get("id"), p["id"])
+        return out
+    inst_branch = git_branch(plugin_dir(p["id"]))
+    clone_branch = git_branch(dest)
+    if inst_branch and clone_branch and inst_branch != clone_branch:
+        out["state"] = "unknown"
+        out["error"] = "the installed copy is a checkout of " \
+            "branch %s; the clone grades branch %s only — no " \
+            "grade claimed" % (inst_branch, clone_branch)
+        return out
+    lat = clone_man.get("version")
+    out["latest"] = lat
+    state = classify_versions(cur, lat)
+    out["state"] = state
+    if state == "unknown":
+        out["error"] = "versions could not be compared " \
+            "(installed %r, published %r)" % (cur, lat)
+    return out
+
+
 # ---------------- invocation recording ----------------
 
 class Context:
@@ -293,6 +627,11 @@ class Context:
         self.dry_run = dry_run
         self.actor = actor
         self.human_present = human_present
+        # Set by begin_sweep: the fleet-index refresh outcome
+        # for this run; emit() rides it into --json objects so
+        # a sweep's grades name the data they were graded
+        # against.
+        self.fleet_index = None
 
 
 def record_invocation(ctx, action, target, argv, exit_state, verdict):
@@ -352,6 +691,8 @@ def emit(ctx, action, target, argv, exit_state, verdict, extra=None):
                "memReceipt": mem_state}
         if extra:
             out.update(extra)
+        if getattr(ctx, "fleet_index", None):
+            out["fleetIndex"] = ctx.fleet_index
         print(json.dumps(out))
     return uuid, mem_state
 
@@ -441,8 +782,16 @@ USAGE_TEXT = """usage: somacomarchy [--json] [--dry-run] [--actor <who>]
        somacomarchy            interactive menu
 commands:
   open <panel>      close <panel>     summon / toggle a panel
-  check [panel|all]                   typed update state(s)
-  update <panel>                      run the panel's apply verb
+  check [panel|all]                   typed update state(s);
+                                      an install that predates
+                                      its check verb is graded
+                                      from a fresh repo clone,
+                                      the basis stated
+  update <panel>                      run the panel's apply verb;
+                                      an install that predates
+                                      it gets the generic apply
+                                      (clone, snapshot, replace,
+                                      enable)
   update --self                       update the CLI itself:
                                       check, apply, refresh the
                                       installed copy
@@ -450,6 +799,9 @@ commands:
   install all                         add every plugin-route
                                       fleet entry not yet
                                       installed, in index order;
+                                      present-but-stale rows are
+                                      counted and named, never
+                                      folded into "installed";
                                       package-route entries are
                                       named, never offered
   refresh                             manager-fetch (fleet index)
@@ -463,6 +815,7 @@ commands:
                                       shipped fleet data; the
                                       CLI's own row marked [self]
 panels: conversation tessera ryd forma mem manager preflight cli
+        container
         seat theme (fleet rows without a panel door)
 """
 
@@ -480,69 +833,149 @@ def act_open(ctx, key, action="open"):
     return run_action(ctx, action, key, argv, ACT)
 
 
+def _grade_from_verb_output(key, out):
+    """Read a grade out of a check verb's stdout. Returns
+    (state, check_dict) or (None, None) when the verb did not
+    grade this panel. Two shapes grade: the contract's typed
+    object (state at top level; versions at top level or
+    nested under "plugin", updatelib's shape), and the
+    manager-probe's fleet-rows object (the row for this
+    plugin, its older/newer mapped onto the contract's
+    available/ahead). A verb that answers in neither shape
+    has not graded — the caller falls back to the clone."""
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        return None, None
+    if not isinstance(parsed, dict):
+        return None, None
+    state = parsed.get("state")
+    if state:
+        cur, lat = parsed.get("current"), parsed.get("latest")
+        if cur is None and isinstance(parsed.get("plugin"), dict):
+            # the cli plugin's own check nests its versions
+            # under "plugin" (updatelib's shape)
+            cur = parsed["plugin"].get("current")
+            lat = parsed["plugin"].get("latest")
+        check = dict(parsed)
+        check.setdefault("current", cur)
+        check.setdefault("latest", lat)
+        return state, check
+    rows = parsed.get("fleet")
+    if isinstance(rows, list):
+        pid = PANELS[key]["id"]
+        for row in rows:
+            if not isinstance(row, dict) or row.get("id") != pid:
+                continue
+            mapped = {"current": "current", "older": "available",
+                      "newer": "ahead"}.get(row.get("state"))
+            if mapped is None:
+                return None, None
+            return mapped, {"current": row.get("installedVersion"),
+                            "latest": row.get("repoVersion"),
+                            "source": "verb-rows",
+                            "verbState": row.get("state")}
+    return None, None
+
+
+def emit_clone_grade(ctx, key, grade):
+    """Emit a clone-grade (or its stated failure) as the
+    panel's check result — the same object shape a verb's
+    grade produces, with the basis on it."""
+    state = grade["state"]
+    if state and state != "unknown":
+        summary = "%s: %s (%s -> %s)" % (
+            key, state, grade["current"] or "?",
+            grade["latest"] or "?")
+        verdict = "verdict: %s — %s" % (summary, grade["basis"])
+        if not ctx.json:
+            print("%s — %s" % (summary, grade["basis"]))
+        extra = None
+        if ctx.json:
+            extra = {"state": state, "basis": grade["basis"],
+                     "check": {"current": grade["current"],
+                               "latest": grade["latest"],
+                               "source": "clone",
+                               "basis": grade["basis"]}}
+        emit(ctx, "check", key, grade["argv"], 0, verdict,
+             extra=extra)
+        return 0
+    reason = grade["error"] or "no grade could be made"
+    if not ctx.json:
+        print("%s: unknown — %s" % (key, reason))
+    extra = None
+    if ctx.json:
+        extra = {"state": "unknown", "basis": grade["basis"],
+                 "error": reason}
+    emit(ctx, "check", key, grade["argv"], "unknown", None,
+         extra=extra)
+    return 1
+
+
 def act_check_one(ctx, key):
     p = PANELS[key]
     if not installed_manifest(p["id"]):
         return not_installed(ctx, "check", key)
     verb = bin_path(p["id"], p["check"])
-    if not verb:
-        msg = "%s has no %s bin in its tree — no check verb exists" \
-              % (p["id"], p["check"])
-        if not ctx.json:
-            print(msg)
-        emit(ctx, "check", key, [], "no-verb", None,
-             extra={"error": msg} if ctx.json else None)
-        return 1
-    argv = [verb]
+    if verb:
+        if ctx.dry_run:
+            if not ctx.json:
+                print("$ %s   [dry-run]" % verb)
+            emit(ctx, "check", key, [verb], "dry-run", None)
+            return 0
+        proc = subprocess.run([verb], capture_output=True,
+                              text=True)
+        out = proc.stdout
+        state, check = _grade_from_verb_output(key, out)
+        if state is not None:
+            if not ctx.json:
+                summary = "%s: %s" % (key, state)
+                cur = (check or {}).get("current")
+                lat = (check or {}).get("latest")
+                if cur or lat:
+                    summary += " (%s -> %s)" % (cur or "?",
+                                                lat or "?")
+                print(summary)
+                if proc.stderr:
+                    sys.stderr.write(proc.stderr)
+            extra = None
+            if ctx.json:
+                extra = {"state": state, "check": check}
+            verdict = None
+            for line in out.splitlines():
+                if line.startswith("verdict:"):
+                    verdict = line.strip()
+            emit(ctx, "check", key, [verb], proc.returncode,
+                 verdict, extra=extra)
+            return proc.returncode
+        # The verb ran but did not grade this panel (its
+        # output carried no state for it). The clone grades,
+        # with the basis stated — an ungraded panel is the
+        # defect this fallback exists to close.
+        return emit_clone_grade(
+            ctx, key, clone_grade(key, CLONE_BASIS_UNGRADED))
+    # No check verb in the installed tree: the install
+    # predates the contract verbs. The contract's own
+    # fallback grades it — installed manifest vs the
+    # published manifest, from a fresh clone — and the
+    # verdict states that basis.
     if ctx.dry_run:
+        entry = fleet_entry(p["id"])
+        repo = (entry or {}).get("repo") or "?"
         if not ctx.json:
-            print("$ %s   [dry-run]" % verb)
-        emit(ctx, "check", key, argv, "dry-run", None)
+            print("$ git clone %s %s   [dry-run]"
+                  % (repo, clone_dir_for(p["id"])))
+        emit(ctx, "check", key,
+             ["git", "clone", repo, clone_dir_for(p["id"])],
+             "dry-run", None)
         return 0
-    proc = subprocess.run(argv, capture_output=True, text=True)
-    out = proc.stdout
-    state, summary = None, None
-    try:
-        parsed = json.loads(out)
-        if isinstance(parsed, dict):
-            state = parsed.get("state")
-            cur, lat = parsed.get("current"), parsed.get("latest")
-            if cur is None and isinstance(parsed.get("plugin"),
-                                          dict):
-                # the cli plugin's own check nests its versions
-                # under "plugin" (updatelib's shape)
-                cur = parsed["plugin"].get("current")
-                lat = parsed["plugin"].get("latest")
-            summary = "%s: %s" % (key, state)
-            if cur or lat:
-                summary += " (%s -> %s)" % (cur or "?", lat or "?")
-    except ValueError:
-        parsed = None
-    if not ctx.json:
-        if summary:
-            print(summary)
-        else:
-            sys.stdout.write(out)
-        if proc.stderr:
-            sys.stderr.write(proc.stderr)
-    extra = None
-    if ctx.json:
-        extra = {"state": state}
-        if isinstance(parsed, dict):
-            extra["check"] = parsed
-        elif out.strip():
-            extra["checkRaw"] = out.strip()[:2000]
-    verdict = None
-    for line in out.splitlines():
-        if line.startswith("verdict:"):
-            verdict = line.strip()
-    emit(ctx, "check", key, argv, proc.returncode, verdict,
-         extra=extra)
-    return proc.returncode
+    return emit_clone_grade(
+        ctx, key, clone_grade(key, CLONE_BASIS_VERBLESS))
 
 
 def act_check(ctx, name):
     if name in (None, "all"):
+        begin_sweep(ctx)
         codes = []
         for key in PANEL_ORDER:
             if installed_manifest(PANELS[key]["id"]):
@@ -567,15 +1000,165 @@ def act_update(ctx, key):
         return not_installed(ctx, "update", key)
     verb = bin_path(p["id"], p["update"])
     if not verb:
-        msg = "%s has no %s bin in its tree — no update verb exists" \
-              % (p["id"], p["update"])
-        if not ctx.json:
-            print(msg)
-        emit(ctx, "update", key, [], "no-verb", None,
-             extra={"error": msg} if ctx.json else None)
-        return 1
+        # The install predates the contract verbs: the
+        # generic apply (the manager's proven path) updates
+        # it, instead of stranding it at "no verb exists".
+        return act_update_generic(ctx, key)
     argv = [verb] + p.get("update_args", [])
     return run_action(ctx, "update", key, argv, SENSITIVE)
+
+
+def act_update_generic(ctx, key):
+    """The generic 11016 apply for an install that predates
+    its update verb: grade from a fresh clone of the plugin's
+    own repo (clone_grade), snapshot the installed tree into
+    this command's state dir (backups/<id>/<stamp> — never
+    inside the plugins dir), replace it with the clone,
+    rescanPlugins + plugin enable — the manager's proven
+    sequence (SOM-DOC-11027), run here as one receipted
+    sensitive action. `ahead` is refused (an installed build
+    newer than the repo is never overwritten — the RYD
+    rule); a branch checkout is refused by clone_grade
+    itself, whose clone cannot speak for it."""
+    p = PANELS[key]
+    pid = p["id"]
+    if ctx.actor.startswith("agent") and not ctx.human_present:
+        verdict = ("refused: sensitive action requires human "
+                   "presence (--human-present)")
+        if not ctx.json:
+            print("REFUSED update %s — %s" % (key, verdict))
+        emit(ctx, "update", key, [], "refused", verdict)
+        return EXIT_REFUSED
+    entry = fleet_entry(pid)
+    repo = (entry or {}).get("repo")
+    dest = clone_dir_for(pid)
+    target = plugin_dir(pid)
+    steps = [{"step": "clone-grade",
+              "argv": ["git", "clone", repo or "?", dest]},
+             {"step": "snapshot", "argv": ["cp", "-r", target,
+                                           "<state>/backups"]},
+             {"step": "install",
+              "argv": ["cp", "-r", dest, target]},
+             {"step": "enable",
+              "argv": ["omarchy-shell", "shell", "rescanPlugins",
+                       "&&", "omarchy", "plugin", "enable", pid]}]
+    if ctx.dry_run:
+        if not ctx.json:
+            for s in steps:
+                print("$ %s   [dry-run]" % " ".join(s["argv"]))
+        emit(ctx, "update", key, [s["argv"] for s in steps],
+             "dry-run", None)
+        return 0
+
+    def say(text):
+        if not ctx.json:
+            print("update %s: %s" % (key, text))
+
+    def fail(step, reason, code=1):
+        verdict = "verdict: failed at step %s: %s" % (step,
+                                                      reason)
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "update", key,
+             [s["argv"] for s in steps], code, verdict,
+             extra={"steps": steps, "generic": True}
+             if ctx.json else None)
+        return code
+
+    # 1 — grade from the clone (the check's fallback, same
+    # bytes): only `available` proceeds.
+    grade = clone_grade(key, CLONE_BASIS_GENERIC)
+    state = grade["state"]
+    steps[0].update({"state": state,
+                     "current": grade["current"],
+                     "latest": grade["latest"]})
+    if state is None or state == "unknown":
+        return fail("check", grade["error"]
+                    or "no grade could be made")
+    if state == "ahead":
+        verdict = ("verdict: refused: installed %s is ahead "
+                   "of the repo's %s — a newer local build is "
+                   "never overwritten (generic apply; %s)"
+                   % (grade["current"], grade["latest"],
+                      grade["basis"]))
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "update", key, [steps[0]["argv"]], 0, verdict,
+             extra={"steps": steps, "generic": True}
+             if ctx.json else None)
+        return 0
+    if state == "current":
+        verdict = ("verdict: %s is already current (%s) — "
+                   "nothing to apply (generic apply; %s)"
+                   % (pid, grade["current"], grade["basis"]))
+        if not ctx.json:
+            print(verdict)
+        emit(ctx, "update", key, [steps[0]["argv"]], 0, verdict,
+             extra={"steps": steps, "generic": True}
+             if ctx.json else None)
+        return 0
+    occupant = installed_manifest(pid) or {}
+    if occupant.get("id") != pid:
+        return fail("check", "%s is occupied by a different "
+                    "plugin (%s) — refusing to replace it"
+                    % (target, occupant.get("id")))
+    say("clone: %s -> %s (%s -> %s)"
+        % (repo, dest, grade["current"], grade["latest"]))
+
+    # 2 — snapshot OUTSIDE the plugins dir (SOM-DOC-11016:
+    # a backup inside it is a second manifest with the same
+    # id and breaks `omarchy plugin add`).
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = os.path.join(STATE_DIR, "backups", pid, stamp)
+    try:
+        os.makedirs(os.path.dirname(backup), exist_ok=True)
+        shutil.copytree(target, backup)
+    except OSError as exc:
+        return fail("snapshot", "could not copy the installed "
+                    "plugin to %s (%s) — not updating"
+                    % (backup, exc))
+    steps[1]["backup"] = backup
+    say("snapshot: pre-update copy at %s" % backup)
+
+    # 3 — replace with the clone (the clone root IS the
+    # plugin; .git excluded).
+    try:
+        shutil.rmtree(target)
+        shutil.copytree(dest, target,
+                        ignore=shutil.ignore_patterns(".git"))
+    except OSError as exc:
+        return fail("install", "could not copy %s to %s (%s)"
+                    % (repo, target, exc))
+    say("install: %s (repo clone) -> %s" % (pid, target))
+
+    # 4 — enable: the sequence `omarchy plugin add` itself
+    # runs after placing files.
+    for argv in (["omarchy-shell", "shell", "rescanPlugins"],
+                 ["omarchy", "plugin", "enable", pid]):
+        if ctx.json:
+            proc = subprocess.run(argv, capture_output=True,
+                                  text=True)
+            if proc.stderr:
+                sys.stderr.write(proc.stderr)
+        else:
+            proc = subprocess.run(argv)
+        if proc.returncode != 0:
+            return fail("enable", "%s failed (exit %s) — the "
+                        "files were replaced; the shell was "
+                        "not told" % (" ".join(argv),
+                                      proc.returncode))
+    say("enable: rescanPlugins + plugin enable")
+    verdict = ("verdict: updated plugin %s -> %s — restart "
+               "the shell to load it (generic apply from the "
+               "repo clone; %s)"
+               % (grade["current"], grade["latest"],
+                  grade["basis"]))
+    if not ctx.json:
+        print(verdict)
+    emit(ctx, "update", key, [s["argv"] for s in steps], 0,
+         verdict, extra={"steps": steps, "generic": True}
+         if ctx.json else None)
+    return 0
 
 
 SELF_NOTE = ("this process is the pre-update copy — the "
@@ -802,10 +1385,16 @@ def act_install(ctx, name):
 def act_install_all(ctx):
     """install all: every plugin-route fleet entry not yet
     installed gets its plugin add, in index order, each one
-    receipted. Already-installed entries are stated as
-    installed, never re-added; package-route entries are
-    named with their route, never offered. One sensitive
-    action, gated once at the door."""
+    receipted. Already-installed entries are stated, never
+    re-added; package-route entries are named with their
+    route, never offered. One sensitive action, gated once
+    at the door.
+
+    The completion line tells the whole truth (v0.2.1, the
+    device receipt): an installed row the index has moved
+    past is PRESENT BUT STALE — counted as its own bucket,
+    with the update verb named — never folded into
+    "already installed" under a bare "complete"."""
     if ctx.actor.startswith("agent") and not ctx.human_present:
         verdict = ("refused: sensitive action requires human "
                    "presence (--human-present)")
@@ -813,6 +1402,7 @@ def act_install_all(ctx):
             print("REFUSED install all — %s" % verdict)
         emit(ctx, "install", "all", [], "refused", verdict)
         return EXIT_REFUSED
+    begin_sweep(ctx)
     fleet, _src = load_fleet()
     if not fleet:
         msg = "no fleet data — nothing to install from"
@@ -827,7 +1417,8 @@ def act_install_all(ctx):
     for k, p in DOORLESS.items():
         by_id[p["id"]] = k
     notes = {p["id"]: p["note"] for p in DOORLESS.values()}
-    added, skipped, packaged, failed = [], [], [], []
+    added, current, stale, packaged, failed = [], [], [], [], []
+    ahead = []
     for e in fleet:
         pid = e.get("id")
         if not pid:
@@ -841,10 +1432,32 @@ def act_install_all(ctx):
                           pid, "no plugin-add line in the "
                           "fleet data")))
             continue
-        if installed_manifest(pid):
-            skipped.append(pid)
-            if not ctx.json:
-                print("%s: already installed" % key)
+        man = installed_manifest(pid)
+        if man:
+            iv, fv = man.get("version"), e.get("version")
+            cmp = compare_versions(iv, fv)
+            if cmp is not None and cmp < 0:
+                stale.append({"id": pid, "key": key,
+                              "installed": iv, "fleet": fv})
+                if not ctx.json:
+                    if key in PANELS:
+                        how = "somacomarchy update %s" % key
+                    else:
+                        how = "its panel's update verb"
+                    print("%s: present but stale (installed "
+                          "%s, fleet %s) — update it with: %s"
+                          % (key, iv, fv, how))
+            elif cmp is not None and cmp > 0:
+                ahead.append(pid)
+                current.append(pid)
+                if not ctx.json:
+                    print("%s: already installed (ahead of "
+                          "the index: %s > %s) — left as is"
+                          % (key, iv, fv))
+            else:
+                current.append(pid)
+                if not ctx.json:
+                    print("%s: already current" % key)
             continue
         argv = ["omarchy", "plugin", "add", e["repo"],
                 "--enable"]
@@ -871,12 +1484,32 @@ def act_install_all(ctx):
         emit(ctx, "install", key, argv, proc.returncode,
              verdict)
         (added if proc.returncode == 0 else failed).append(pid)
+    summary = ("install all: %d added, %d already current, "
+               "%d present but stale, %d package-route, "
+               "%d failed"
+               % (len(added), len(current), len(stale),
+                  len(packaged), len(failed)))
+    if ahead:
+        summary += " (%d of the current rows are ahead of " \
+            "the index)" % len(ahead)
+    if stale:
+        names = ", ".join("somacomarchy update %s" % s["key"]
+                          if s["key"] in PANELS
+                          else s["id"] for s in stale)
+        summary += " — stale rows update with: %s" % names
     if not ctx.json:
-        print("install all: %d added, %d already installed, "
-              "%d package-route, %d failed"
-              % (len(added), len(skipped), len(packaged),
-                 len(failed)))
-    return 0 if not failed else 1
+        print(summary)
+    code = 0 if not failed else 1
+    emit(ctx, "install", "all", [], code,
+         "verdict: %s" % summary,
+         extra={"summary": {"added": added,
+                            "alreadyCurrent": current,
+                            "presentButStale": stale,
+                            "packageRoute": packaged,
+                            "failed": failed,
+                            "ahead": ahead}}
+         if ctx.json else None)
+    return code
 
 
 def act_refresh(ctx):
@@ -994,9 +1627,29 @@ def act_list(ctx):
             print("%-12s %-28s %-10s %-10s %s" % (
                 r["name"], r["id"], r["fleetVersion"] or "-",
                 r["installedVersion"] or "—", tail))
-        print("fleet data: %s" % (src or "unavailable"))
+        info = LAST_FLEET_INFO
+        if not src:
+            print("fleet data: unavailable")
+        elif info["kind"] == "env":
+            print("fleet data: %s (named by "
+                  "SOMACOMARCHY_FLEET_JSON)" % src)
+        elif info["kind"] == "refreshed":
+            print("fleet data: %s (refreshed index copy, "
+                  "fetched %s ago%s)"
+                  % (src, format_age(info["ageSeconds"]),
+                     ", @ %s" % info["head"] if info["head"]
+                     else ""))
+        elif info["kind"] == "snapshot":
+            print("fleet data: %s (shipped snapshot, file "
+                  "age %s)" % (src,
+                               format_age(info["ageSeconds"])))
+        else:
+            print("fleet data: %s (%s copy)" % (src,
+                                                info["kind"]))
     emit(ctx, "list", None, [], 0, None,
-         extra={"panels": rows} if ctx.json else None)
+         extra={"panels": rows,
+                "fleetData": dict(LAST_FLEET_INFO)}
+         if ctx.json else None)
     return 0
 
 

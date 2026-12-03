@@ -430,6 +430,139 @@ the alternate screen, a real box's termios — is
 on OMEN-02; that run is the acceptance, and this record
 does not claim it.
 
+## v0.2.1 — the device-defect fixes
+
+Three defects, all from the founder's box session
+2026-12-03 ~00:00 PT (OMEN-02, CLI 0.2.0 installed), all
+evidenced in his screenshots:
+
+**D1 — check could not grade verb-less installs.** The TUI
+fleet view graded tessera / ryd / conversation / mem /
+forma / manager `unknown`; forma's DETAIL verdict stated
+why: *"somacomarchy.forma has no forma-update-check bin in
+its tree — no check verb exists."* His installed copies
+predate the 11016 verbs (forma 0.2.0, conversation 0.1.0,
+mem 0.1.0, manager 0.1.0, tessera 0.11.0); only preflight
+and the CLI graded.
+
+**D2 — update had the same hole, and install-all lied by
+omission.** *"install all complete"* printed while stale
+rows (forma 0.2.0 vs fleet 0.3.0, tessera 0.11.0 vs 0.12.0)
+stayed stale: install adds missing rows and called it
+done. His words: *"it doesnt install or check properly."*
+
+**D3 — the fleet data was a stale snapshot and the
+surfaces disagreed.** The TUI showed NO container row (the
+shipped `fleet.json` predated the container joining the
+index), and the founder caught list / detail / menu
+reading different truths: *"the details says installed but
+menu doesnt."*
+
+### The fixes
+
+**D1 — the clone-grade fallback.** When the installed tree
+lacks its check verb (or its verb runs but does not
+grade), the command's check falls back to the grade the
+contract itself mandates: a fresh clone of the plugin's
+repo, installed manifest against published manifest. The
+verdict states its basis — *"graded from clone; the
+installed copy predates the check verb"* — and the grade
+rides the same `--json` shape a verb grade carries
+(`check.source: "clone"`). `unknown` remains only for a
+failed clone, with the reason named. The grade is layered:
+a verb that grades — including grading `unknown` — keeps
+its grade; the fallback never overrides a grading verb.
+Two verb shapes grade: the typed 11016 shape, and the
+manager-probe rows shape (its `older` / `newer` rows map
+to available / ahead), so the manager grades from its own
+probe instead of falling through. One guard: an installed
+tree that is a git checkout on a different branch than
+the clone (the RYD branch build is the live case) grades
+`unknown` with the reason stated — a main-branch clone
+must never grade a branch build. The TUI's Ctrl+U faces
+the command, so it inherits the fix whole; its detail
+view renders the basis line.
+
+**D2 — the generic apply, and a truthful sweep.** When
+the installed tree lacks its update verb, update falls
+back to the generic 11016 apply — the manager's proven
+path: clone-grade gate (unknown stops, ahead is refused
+and never overwritten, current reports already current),
+the occupant's manifest id verified, the installed tree
+snapshotted into this plugin's state-dir
+`backups/<id>/<stamp>`, the tree replaced from the clone,
+then `rescanPlugins` + `omarchy plugin enable`. The whole
+act is one receipted invocation; the agent gate refuses
+it at the same door as every other update. And
+install-all's completion line now tells the whole truth:
+counts of added / already current / present but stale /
+package-route / failed, with each stale row naming its
+update verb (`update it with: somacomarchy update
+<name>`) — the word *complete* is never printed over
+stale rows. The TUI's install-all status line was fixed
+to the same standard: it claims *complete* only when
+every plugin-route row is present AND current, and names
+missing or out-of-step rows otherwise.
+
+**D3 — fresh data, one probe.** (a) The shipped
+`fleet.json` is refreshed byte-identical to the super
+repo index: 11 entries, the container
+(`somacomarchy.container` 0.2.0) among them; the command
+file also gains the container's panel row (its own door,
+`container-update-check` / `container-update` verbs).
+(b) The check-all and install-all sweeps refresh the
+index from the super repo first (clone/pull into the
+state dir); the freshest copy on disk governs afterwards,
+and when a refresh fails the sweep proceeds on the
+snapshot *with its age stated in the output* — a stale
+snapshot never silently governs. `list` states its data's
+provenance on its face (named env data / refreshed copy
+with age and head / shipped snapshot with file age).
+(c) One probe path: the numbered menu, `list`, the TUI
+fleet view and the TUI detail all render the per-plugin
+probe result the command computes. The TUI's last private
+re-derivation — a manifest-reading fallback in `refresh()`
+that could disagree with the command's rows — is removed;
+rows are the command's, whole.
+
+### Tests
+
+- `tests/test_fleetfix.py` (27 checks): the verb-less
+  forma-shaped fixture grades available-from-clone with
+  basis; a failed clone grades unknown, reason named; the
+  manager-rows shape grades; the generic apply lands the
+  new manifest with snapshot, enable sequence and receipt;
+  ahead refused; the agent gate holds; install-all over a
+  mixed fixture prints the three counts truthfully and
+  never claims completion over a stale row; a fixture
+  index entry the snapshot lacks governs the sweep after
+  refresh; a failed refresh proceeds on the snapshot with
+  its age stated; and the four-surface agreement test —
+  menu, `list` (text and `--json`), TUI fleet and TUI
+  detail render the same probe result for a fixture fleet
+  holding a verb-less installed plugin and a not-installed
+  one.
+- `tests/test_bootstrap.py` (7 checks): the founder's
+  path. The 0.2.0 tree is taken from this repo's own
+  history, installed into a fake HOME, pointed at a stub
+  remote carrying the current tree — its own
+  `somacomarchy update --self` lands 0.2.1, refreshes the
+  installed command, and the new `list` shows the
+  container row.
+- Prior suites, with their pins moved to the new truth:
+  the carried suite 41/41 (its Env now fails the index
+  refresh fast and locally, so sweeps stay hermetic), the
+  plugin suite 14/14 (manifest / `--version` / probe pins
+  at 0.2.1; shipped-data pins at 11 entries), TUI 32/32
+  (the e2e install-all now adds the container too), self
+  14/14 (11 panel rows), install 15/15 (the new summary
+  wording; the sweep's own receipt closes the log).
+  Total on the shipped bytes: 150 checks, all green.
+- The command file is no longer byte-identical to the
+  11051 original — deliberately, since 0.2.0; at 0.2.1
+  `bin/somacomarchy` sha256 is `39480a94…` and
+  `bin/clitui.py` is `063b0789…`.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —
@@ -449,3 +582,15 @@ does not claim it.
   missing the CLI's own row — is closed by v0.1.1, above;
   and the printed table's missing CLI row, the nuance
   v0.1.1 stated, is closed by v0.2.0's fleet-driven list.)
+- v0.2.1's clone-grade is a fallback, not an override: a
+  verb that grades — even grading `unknown` — keeps its
+  grade, and only a verb-less or non-grading tree falls
+  through to the clone. A branch-checked-out install (the
+  RYD branch build) grades `unknown` from the clone path
+  by design, with the reason stated; its own verbs are
+  the grade there.
+- The sweeps' index refresh is best-effort by design: on
+  a box with no network the refresh fails, the failure and
+  the snapshot's age print on the sweep's face, and the
+  sweep proceeds — the founder sees the staleness instead
+  of being governed by it silently.

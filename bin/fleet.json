@@ -23,7 +23,7 @@
     "name": "Conversation",
     "repo": "https://github.com/SoMaCoSF/omarchy-conversation",
     "status": "built",
-    "version": "0.4.1"
+    "version": "0.4.3"
   },
   {
     "id": "somacomarchy.imbuuid-mem",
@@ -55,7 +55,7 @@
     "name": "Preflight",
     "repo": "https://github.com/SoMaCoSF/omarchy-preflight",
     "status": "built",
-    "version": "0.2.2"
+    "version": "0.3.0"
   },
   {
     "id": "somacomarchy.cli",
@@ -63,7 +63,16 @@
     "name": "CLI",
     "repo": "https://github.com/SoMaCoSF/omarchy-cli",
     "status": "built",
-    "version": "0.1.0"
+    "version": "0.2.0"
+  },
+  {
+    "id": "somacomarchy.container",
+    "install": "omarchy plugin add https://github.com/SoMaCoSF/omarchy-container --enable",
+    "name": "Container",
+    "repo": "https://github.com/SoMaCoSF/omarchy-container",
+    "status": "built",
+    "version": "0.2.0",
+    "note": "God's View landed 2026-12-02 (SOM-DOC-11056): the switcher merges this index with the box's local scan — every panel with its state, greyed rows select-to-act."
   },
   {
     "id": "somacomarchy.imbue-seat",
