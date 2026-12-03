@@ -836,6 +836,170 @@ against was hours-to-days old and nothing said so.
   at 0.2.3. The fleet index row bump is the parent
   agent's act, as before.
 
+## v0.2.4 — package routes are first-class installs
+
+Founder order, 2026-12-03 ~01:24 PT, from the TUI detail
+page of somacomarchy.imbue-seat: *"need to hit the not
+plugin install things too."* The detail page offered
+`i install · u update` for the seat; neither press
+executed anything.
+
+### Diagnosis (fixture-proven before the fix)
+
+Against the shipped fleet data in an empty fixture HOME,
+on the 0.2.3 bytes:
+
+- `install seat` → refusal, exit 1, exit-state
+  `package-route` ("not a plugin-add install — its route
+  is package: …"). Nothing executes.
+- `update seat` and `check seat` → the doorless note,
+  exit 1. Nothing executes; no grade for a package entry
+  exists anywhere in the command.
+- The TUI: `i` / `u` on a package row set a status line
+  and never invoke the command; Ctrl+U skipped package
+  rows (`check_all` filtered `row["panel"]`, and detail
+  Ctrl+U required it too).
+- `install all` appended package entries to a `packaged`
+  bucket — printed as "package route — not a plugin add",
+  counted in the summary as scenery. Never installed,
+  never graded.
+- The route itself was not data: the seat's fleet entry
+  named install-seat.sh only in prose (its `note`). There
+  was nothing for a verb to run.
+
+### The route as data
+
+A package-route entry now carries a `package` object in
+the fleet data: `script` (the installer; null when none
+exists), `why` (for a script-less entry, the stated
+reason), `args` / `sweep_args`, `locate_env`, `repo`,
+`dirs`, `receipt` (the receipt the route itself writes;
+`${XDG_STATE_HOME}` and `~` expand), `receipt_field`,
+`record_file`, `record_field`. The seat's: script
+install-seat.sh, located via $SOMACOMARCHY_SEAT_PACKAGE_DIR,
+the staging dir (state dir `packages/imbue-seat`), or a
+fetched `repo` if the data ever names one — the package
+is carried in no repo today (its 480 MB artifact), so it
+is located, never conjured, and a failed location names
+every place looked. Its receipt is
+`${XDG_STATE_HOME}/omarchy/imbue-seat/installed.json`
+(the installer's own step 5) and its record the package's
+`artifact/ARTIFACT.json`, both graded on `imbue_version`.
+The theme's: `script: null` with the design-only why
+(SOM-DOC-11008) — its truth, stated, not a route invented
+against its own record.
+
+### The verbs
+
+- `install <package>` (act_install_package): an installed
+  entry (the route's receipt parses) is stated, never
+  re-run — `update` is the refresh act, the plugin rows'
+  own law. Otherwise the package is located and its
+  script runs through `run_action` (the agent gate, the
+  dry-run, and the receipt are the fleet's own); after a
+  clean run the receipt is read back and stated.
+- `update <package>` (act_update_package): re-runs the
+  route — a package route is its own update path (the
+  seat's installer says so on its face). Runs installed
+  or not; the installed record is stated first.
+- `check <package>` (act_check_package + package_grade):
+  the grade comes from the route's own record — the
+  receipt's version against the located package's record
+  version: current / available / ahead. Installed with
+  nothing honest to grade against (no package located,
+  an unreadable record, unorderable versions) is
+  **unknown with the reason stated, never fake-current**.
+  Not installed answers like a panel's not-installed.
+  `check all` grades package rows alongside panels (a
+  not-installed package row is a stated line, never a
+  sweep failure — the panels' treatment). Single check /
+  update refresh the index first, per v0.2.3's
+  begin_grading.
+- `install all` (sweep_package): package entries are
+  processed in index order in the SAME buckets as plugin
+  rows — added (the route ran), already current, present
+  but stale (record vs the located package's record; the
+  update verb named), failed. What has no bucket is named
+  in the summary's addendum and the JSON summary's
+  `package` object: grade-unknown (with reasons),
+  package-not-located, nothing-to-install-by-design. The
+  sweep runs routes with their `sweep_args` (the seat's
+  `--no-restart`: a sweep never restarts the shell
+  mid-pass). The old `packageRoute` skip bucket and the
+  summary's skip count are gone.
+- `list`: a package row's installed version is the
+  route receipt's record version (not a plugin manifest
+  version — the seat lands a plugin manifest too, and
+  its 0.2.0 is a different namespace from the package's
+  record); the row carries the `package` data and a
+  `routeRecord` (version, receipt path, installed_at).
+  List never fetches a package (read-class stays local).
+- The menu's install picker offers a package entry whose
+  data records a route and whose route has not run.
+
+### The TUI
+
+Rows carry the route data (`package`, `routeRecord`).
+`i` on a package row with route data runs the command's
+install verb (mediated detached terminal, like every
+install-class act); on an installed package row it
+states, never re-runs; `u` runs the update verb (the
+route re-runs). A row whose data records no installer
+states why and runs nothing. Ctrl+U grades package rows
+(check-all and detail alike). The detail page states the
+route ("i runs its route (install-seat.sh)" / "u re-runs
+%… (the route is its own update path)") and the record
+line from the receipt. The install-all status names
+package rows still missing after the sweep. The fleet
+grid's install column keeps the `package` label — it
+names the route class; the detail page states the
+install fact.
+
+### Tests (v0.2.4)
+
+- tests/test_package.py (new): 24 checks against a STUB
+  package route (a fixture script that writes a marker
+  and the route's receipt from its own artifact record)
+  — not-located stated with the places looked; the agent
+  gate and dry-run hold; install runs it, receipt stated;
+  second install stated, never re-run; check grades
+  current, then available when the record moves;
+  install-all counts the stale package row as stale with
+  its update named and the design-only row in the
+  addendum, without re-running it; update re-runs and
+  the grade follows; package gone → unknown with reason;
+  the staging dir locates with no env var; design-only
+  stated on all three verbs. The shipped seat/theme
+  entries are exercised read-only in an empty HOME
+  (check → not installed; install → package-not-located;
+  no imbue binary appears). **The real seat install is
+  never run in tests** — it drops a ~480 MB debug binary;
+  its box run is the operator's press.
+- Superseded assertions, updated in place: test_install
+  (the no-route-data package entry's sweep treatment and
+  summary; the single-install statement), test_fleetfix
+  D2b (the summary line), test_tui (check-all now checks
+  the seat row and its grade lands; the i/u no-route
+  assertions now name the no-installer case), test_plugin
+  (version pins 0.2.4).
+- Totals on the shipped bytes: run_tests 41/41,
+  test_bootstrap 7/7, test_fleetfix 27/27,
+  test_fleetrefresh 12/12, test_install 15/15,
+  test_package 24/24, test_plugin 14/14,
+  test_resolution 13/13, test_self 16/16, test_tui 53/53
+  — **222 checks, all green**, and the same total again
+  from a fresh clone of the pushed repo.
+- The fleet index row bump is the parent agent's act, as
+  before. One index note rides with it: the super repo's
+  fleet.json entries for the seat and theme need the
+  same `package` objects this build adds to the shipped
+  snapshot — the refreshed index governs the box's
+  sweeps, and an index copy without the route data
+  grades package rows from the receipt alone (install /
+  update then state package-not-located until the data
+  lands). The local index clone carries the objects,
+  uncommitted, for that act.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —

@@ -62,8 +62,14 @@ Non-interactive frame: `somacomarchy-tui --dump <view>
 plain text and exits — the same data path, for agents and
 tests. Install state is shown per row — installed / not
 installed / package — the package-route rows (seat,
-theme) naming their route instead of offering a plugin
-add that would be a wrong-route defect.
+theme) naming their route class in the grid. Since v0.2.4
+the package rows are first-class: i runs the entry's own
+package route through the command's install verb, u
+re-runs it (a package route is its own update path), and
+Ctrl+U grades a package row from the route's own record —
+never a plugin add, which would be a wrong-route defect.
+A package entry whose data records no installer (the
+theme: design-only) states that truth and runs nothing.
 
 Env overrides (tests, embedding):
   SOMACOMARCHY_CMD             the command to face
@@ -88,7 +94,7 @@ import shlex
 import subprocess
 import sys
 
-TUI_VERSION = "0.2.3"
+TUI_VERSION = "0.2.4"
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -115,13 +121,14 @@ TUI_KEYS = [
                "in Detail)"),
     ("Ctrl+/", "Go to the Keys view"),
     ("r", "Refresh the fleet data"),
-    ("i", "Install the selected plugin (Fleet / Detail) — "
+    ("i", "Install the selected row (Fleet / Detail) — "
           "the command's install verb, in a detached "
-          "terminal; a package-route row names its route "
-          "instead"),
-    ("u", "Update the selected plugin (Fleet / Detail) — "
+          "terminal; a package-route row runs its own "
+          "route (the seat's install-seat.sh)"),
+    ("u", "Update the selected row (Fleet / Detail) — "
           "the command's update verb, in a detached "
-          "terminal; the cli row runs the self-update"),
+          "terminal; the cli row runs the self-update; a "
+          "package-route row re-runs its route"),
     ("I", "Install all missing plugins (the command's "
           "install all sweep)"),
     ("f", "Filter the log (in the Log view)"),
@@ -329,6 +336,28 @@ def compare_versions(a, b):
     return 0
 
 
+def row_package(row):
+    """The row's package-route data (the fleet entry's
+    `package` object, via the command's list), or {}."""
+    pkg = (row or {}).get("package")
+    return pkg if isinstance(pkg, dict) else {}
+
+
+def package_executable(row):
+    """True when the row's package route records an
+    installer to run. A package row without one (the
+    theme: design-only) states its truth and runs
+    nothing."""
+    return bool(row_package(row).get("script"))
+
+
+def package_no_route_status(row):
+    why = row_package(row).get("why") or row.get("note") \
+        or "the fleet data records no package route for it"
+    return "%s is package-route with no installer to " \
+           "run — %s" % (row["id"], why)
+
+
 class App:
     def __init__(self, runner=None, fleet_entries=None,
                  keybindings=None, invocations=None,
@@ -413,6 +442,12 @@ class App:
                     "panel": p.get("panel", True),
                     "self": bool(p.get("self")),
                     "route": route,
+                    # the package route's data + record ride
+                    # the row (the command's list computes
+                    # them; the fleet entry is the fallback)
+                    "package": p.get("package")
+                               or entry.get("package"),
+                    "routeRecord": p.get("routeRecord"),
                 })
         # One probe path (v0.2.1): the rows are the command's
         # list rows, whole. An earlier build appended rows for
@@ -461,14 +496,15 @@ class App:
     def check_all(self):
         n, avail = 0, 0
         for row in self.rows:
-            if not row["panel"]:
-                continue
+            # every row grades (v0.2.4): panels by their
+            # verbs, package rows from the route's own
+            # record — the command's check grades both
             grade = self.check_row(row)
             n += 1
             if grade["state"] == "available":
                 avail += 1
         self.checked = True
-        self.status = "checked %d panel%s — %d update%s " \
+        self.status = "checked %d row%s — %d update%s " \
                       "available" % (
                           n, "" if n == 1 else "s",
                           avail, "" if avail == 1 else "s")
@@ -481,7 +517,11 @@ class App:
     def install_state(self, row):
         """installed / not installed / package — from the
         row's route (the shipped data's classification, via
-        the command) and its installed version."""
+        the command) and its installed version. The package
+        label names the route class in the grid; whether a
+        package row is installed is its route record (the
+        command's list carries it as the installed
+        version), and the detail view states it."""
         if row.get("route") == "package":
             return "package"
         return "installed" if row.get("installedVersion") \
@@ -604,21 +644,28 @@ class App:
     def install_row(self, row):
         """The per-row install action: the command's own
         install verb, or a plain statement of why there is
-        nothing to run — a package-route row names its
-        route, an installed row is stated, never re-added.
-        Interactively the verb runs in a detached terminal
-        (mediated); in --dump/tests it runs in-process."""
+        nothing to run — a package-route row runs its own
+        route through the verb (v0.2.4), an entry whose
+        data records no installer states why, an installed
+        row is stated, never re-added. Interactively the
+        verb runs in a detached terminal (mediated); in
+        --dump/tests it runs in-process."""
         if row is None:
             return
         state = self.install_state(row)
         if state == "package":
-            self.status = "%s is package-route — not a " \
-                          "plugin add (%s)" % (
-                              row["id"], row.get("note")
-                              or "its route is named in the "
-                                   "fleet data")
-            return
-        if state == "installed":
+            if not package_executable(row):
+                self.status = package_no_route_status(row)
+                return
+            if row.get("installedVersion"):
+                self.status = "%s is already installed " \
+                              "by its package route — not " \
+                              "re-run (u refreshes it)" \
+                              % row["id"]
+                return
+            # not installed: fall through — the command's
+            # install verb runs the package route
+        elif state == "installed":
             self.status = "%s is already installed — not " \
                           "re-added (u updates it)" \
                           % row["name"]
@@ -649,20 +696,23 @@ class App:
         """The per-row update action (v0.2.2 — the TUI had
         none): the command's update verb for the row, the
         self-update sequence for the cli row. A package row
-        names its route; a missing row points at i. Every
-        outcome states its reason — refused, landed, or
-        failed with the command's own verdict."""
+        re-runs its route through the verb (v0.2.4 — the
+        route is its own update path, and it installs a
+        row that has not run yet); an entry with no
+        recorded installer states why; a missing plugin
+        row points at i. Every outcome states its reason —
+        refused, landed, or failed with the command's own
+        verdict."""
         if row is None:
             return
         state = self.install_state(row)
         if state == "package":
-            self.status = "%s is package-route — no plugin " \
-                          "update exists for it (%s)" % (
-                              row["id"], row.get("note")
-                              or "its route is named in the "
-                                   "fleet data")
-            return
-        if state == "not installed":
+            if not package_executable(row):
+                self.status = package_no_route_status(row)
+                return
+            # fall through: the command's update verb
+            # re-runs the package route
+        elif state == "not installed":
             self.status = "%s is not installed — i " \
                           "installs it" % row["name"]
             return
@@ -720,25 +770,49 @@ class App:
                    and r.get("fleetVersion")
                    and r["installedVersion"]
                    != r["fleetVersion"]]
+        # package rows are in the sweep's counts too
+        # (v0.2.4): an executable-route row still without
+        # its route record afterwards is named — its
+        # package was not located, or its route failed;
+        # the command's log carries the receipt. A
+        # design-only row is not missing: nothing exists
+        # to install.
+        pkg_missing = [r["name"] for r in self.rows
+                       if r.get("route") == "package"
+                       and package_executable(r)
+                       and not r.get("installedVersion")]
+        pkg_clause = ""
+        if pkg_missing:
+            pkg_clause = "; package-route row(s) still " \
+                         "not installed (%s) — the " \
+                         "package was not located or its " \
+                         "route failed" % ", ".join(
+                             pkg_missing)
         if code != 0:
             self.status = "install all exited %s — rows " \
                           "refreshed, states are the truth" \
                           % code
         elif missing:
             self.status = "install all done — %d plugin-route" \
-                          " row(s) still missing (%s)" % (
-                              len(missing), ", ".join(missing))
+                          " row(s) still missing (%s)%s" % (
+                              len(missing), ", ".join(missing),
+                              pkg_clause)
         elif outstep:
             self.status = "install all done — every " \
                           "plugin-route row is present; %d " \
                           "out of step with the index (%s) — " \
                           "update them per-row (the command's " \
-                          "update verb)" % (
-                              len(outstep), ", ".join(outstep))
+                          "update verb)%s" % (
+                              len(outstep), ", ".join(outstep),
+                              pkg_clause)
+        elif pkg_missing:
+            self.status = "install all done — every " \
+                          "plugin-route row present and " \
+                          "current%s" % pkg_clause
         else:
             self.status = "install all complete — every " \
-                          "plugin-route row present and " \
-                          "current"
+                          "row present and current (plugin " \
+                          "adds and package routes alike)"
 
     def selected_row(self):
         if not self.rows:
@@ -785,7 +859,8 @@ class App:
         if key == "ctrl+u":
             if self.view == "detail":
                 row = self.selected_row()
-                if row and row["panel"]:
+                if row and (row["panel"]
+                            or row.get("route") == "package"):
                     grade = self.check_row(row)
                     self.checked = True
                     self.status = "check %s: %s" % (
@@ -1035,8 +1110,31 @@ def render_detail(app, width):
         row["installedVersion"] or "— not installed"))])
     istate = app.install_state(row)
     if istate == "package":
-        lines.append([span("install   package route — %s" % (
-            row.get("note") or "not a plugin add"), DIM)])
+        pkg = row_package(row)
+        if pkg.get("script") and row["installedVersion"]:
+            lines.append([span(
+                "install   package route — installed; "
+                "u re-runs %s (the route is its own "
+                "update path)" % pkg["script"], DIM)])
+        elif pkg.get("script"):
+            lines.append([span(
+                "install   package route — i runs its "
+                "route (%s); u re-runs it" % pkg["script"],
+                DIM)])
+        else:
+            lines.append([span(
+                "install   package route — %s" % (
+                    pkg.get("why") or row.get("note")
+                    or "not a plugin add"), DIM)])
+        rec = row.get("routeRecord")
+        if rec:
+            lines.append([span(
+                "record    %s — the route's receipt "
+                "(%s%s)" % (
+                    rec.get("version") or "?",
+                    rec.get("receipt") or "?",
+                    ", installed %s" % rec["installedAt"]
+                    if rec.get("installedAt") else ""), DIM)])
     elif istate == "installed":
         lines.append([span("install   installed — u "
                            "updates it (fleet %s)"

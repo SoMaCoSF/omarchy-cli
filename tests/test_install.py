@@ -9,8 +9,13 @@ missing, installed, self, package-route — against a stub
   * install all issues plugin adds only for the missing
     plugin-route entries, in index order, and receipts each;
   * installed entries are stated, never re-added;
-  * package-route entries are named, never offered — and a
-    single install aimed at one refuses with its route;
+  * package-route entries are processed by the sweep, not
+    skipped (v0.2.4): this fixture's package entry carries
+    no route data, so it is counted in the summary's
+    addendum as nothing-to-install-by-design and named —
+    and a single install aimed at it states that no
+    installer is recorded. Executable package routes are
+    fixture-proven in tests/test_package.py;
   * the CLI's own entry installs, labeled self;
   * the agent gate and the dry-run hold.
 
@@ -140,17 +145,25 @@ def main():
               "beta: already current" in p.stdout
               and not any("beta" in a for a in env.adds()),
               p.stdout)
-        check("package-route entries are named, never "
-              "offered",
-              "seat: package route" in p.stdout
+        check("package-route entries are processed and "
+              "named, never offered a plugin add (v0.2.4: "
+              "this fixture's carries no route data, so "
+              "the sweep counts it as nothing to install "
+              "by design)",
+              "seat: package route — nothing to install "
+              "by design" in p.stdout
               and not any("seat" in a for a in env.adds()),
               p.stdout)
         check("the sweep summarizes itself — the v0.2.1 "
               "truthful counts (added / already current / "
-              "present but stale)",
+              "present but stale), with the v0.2.4 package "
+              "addendum",
               "install all: 3 added, 1 already current, "
-              "0 present but stale, 1 package-route, "
-              "0 failed" in p.stdout,
+              "0 present but stale, 0 failed" in p.stdout
+              and "package-route rows: 0 installed by "
+              "their route, 0 grade-unknown, 0 package "
+              "not located, 1 nothing to install by "
+              "design" in p.stdout,
               p.stdout)
         inv = [r for r in env.invocations()
                if r["action"] == "install"]
@@ -162,16 +175,20 @@ def main():
               and "3 added" in (inv[-1]["verdict"] or ""),
               str(inv))
 
-        # -- single install of a package-route entry refuses
-        # with its route named, by id and by suffix --
+        # -- single install of a package-route entry with
+        # no recorded route: stated, nothing runs (v0.2.4;
+        # before, this was a blanket package-route refusal
+        # — an entry WITH route data now runs its route,
+        # proven in tests/test_package.py) --
         before = env.adds()
         p = env.run(["install", "test.seat"])
-        check("install of a package-route entry refuses and "
-              "names the route",
+        check("install of a package-route entry with no "
+              "recorded route states it and runs nothing",
               p.returncode == 1 and env.adds() == before
-              and "package" in p.stdout, p.stdout)
+              and "package-route entry with no installer "
+              "to run" in p.stdout, p.stdout)
         p = env.run(["install", "seat"])
-        check("the suffix resolves to the same refusal",
+        check("the suffix resolves to the same statement",
               p.returncode == 1 and env.adds() == before)
 
         # -- self-install: the CLI's own entry, labeled --

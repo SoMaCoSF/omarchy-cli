@@ -94,9 +94,26 @@ arrived on the box in the first place. `install all` sweeps
 the index in order: missing plugin-route entries are added
 and receipted each; installed entries are stated, never
 re-added. The seat and theme entries are package-route —
-their route is named wherever installs are offered, and
-they are never plugin-add offers; a wrong-route install is
-a defect.
+never plugin-add offers; a wrong-route install is a defect.
+
+Package routes (v0.2.4, the founder's third catch, 2026-12-03:
+"need to hit the not plugin install things too"): a
+package-route entry is a first-class install. Its fleet
+entry carries the route as data (a `package` object: the
+installer script, where the package is located, the receipt
+the route writes, the record it grades from). `install`
+runs the route, `update` re-runs it (a package route is its
+own update path), `check` grades from the route's own
+record — an installed entry with nothing to grade against
+is unknown with the reason stated, never fake-current —
+and `install all` processes package entries in the same
+counts as plugin entries. An entry whose data records no
+installer (the theme: design-only) states that truth
+wherever it is offered; it is counted, never silently
+skipped. Before v0.2.4 the verbs refused package entries
+with their route named and the sweep counted them as
+scenery — the offer on the TUI's face (i / u) executed
+nothing.
 """
 
 import hashlib
@@ -108,7 +125,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -968,14 +985,20 @@ commands:
                                       check, apply, refresh the
                                       installed copy
   install <panel|id>                  omarchy plugin add <repo>
-  install all                         add every plugin-route
-                                      fleet entry not yet
-                                      installed, in index order;
+  install all                         run every fleet entry's
+                                      route for the entries not
+                                      yet installed, in index
+                                      order (plugin adds and
+                                      package routes alike);
                                       present-but-stale rows are
                                       counted and named, never
                                       folded into "installed";
-                                      package-route entries are
-                                      named, never offered
+                                      package rows whose grade
+                                      is unknown, whose package
+                                      is not located, or that
+                                      have nothing to install
+                                      by design are named in
+                                      the summary's addendum
   refresh                             manager-fetch (fleet index)
   serve <start|stop|status>           Tessera serve control
   ryd-serve <start|stop|status|restart>
@@ -1157,7 +1180,21 @@ def act_check(ctx, name):
                 codes.append(act_check_one(ctx, key))
             elif not ctx.json:
                 print("%s: not installed" % key)
+        # package-route rows grade too (v0.2.4): from the
+        # route's own record. A not-installed package row is
+        # a stated line, never a sweep failure — the panel
+        # rows' own treatment.
+        for key, t in package_targets().items():
+            entry = fleet_entry(t["id"]) or {}
+            if package_grade(entry)["installed"]:
+                codes.append(act_check_package(ctx, key))
+            elif not ctx.json:
+                print("%s: not installed" % key)
         return 0 if all(c == 0 for c in codes) else 1
+    pkey = package_key_for(name)
+    if pkey:
+        begin_grading(ctx)
+        return act_check_package(ctx, pkey)
     key = resolve_panel(ctx, "check", name)
     if key is None:
         # named like the other verbs name it (v0.2.2): a
@@ -1560,14 +1597,487 @@ def entry_route(entry):
     return "package"
 
 
+# ---------------- package routes (v0.2.4) -----------------
+# A package-route entry's route is DATA on the entry (the
+# `package` object), read the same way the route class is:
+# from the fleet data, never from a guess.
+#
+#   script               the installer the route runs
+#                        (null/absent: no installer exists —
+#                        the entry states why, via `why`)
+#   why                  for a script-less entry, the stated
+#                        reason (the theme: design-only)
+#   args / sweep_args    argv tails for a single run / for
+#                        the install-all sweep (the seat's
+#                        sweep passes --no-restart: a sweep
+#                        never restarts the shell mid-pass)
+#   locate_env           an env var naming the package dir
+#                        (the operator's explicit location)
+#   repo                 a git URL/path the package is
+#                        fetched from, into the staging dir
+#   dirs                 further candidate package dirs
+#   receipt              the receipt the route itself writes
+#                        (${XDG_STATE_HOME} / ~ expand);
+#                        its presence is the install fact
+#   receipt_field        the receipt's version field
+#   record_file          the located package's own record
+#                        file (the seat: artifact/ARTIFACT.json)
+#   record_field         its version field
+#
+# Location order: the named env var, the fetched/staged
+# package (state dir, packages/<tail>), the data's dirs.
+# Every place looked is named when none holds the package —
+# a package carried in no repo (the seat's 480 MB artifact)
+# is located, never conjured.
+
+PKG_BASIS_RECORD = ("graded from the package route's own "
+                    "record (its receipt against the located "
+                    "package's record)")
+PKG_BASIS_RECEIPT_ONLY = ("graded from the package route's "
+                          "receipt only; no package located "
+                          "to grade against")
+
+
+def package_data(entry):
+    pkg = (entry or {}).get("package")
+    return pkg if isinstance(pkg, dict) else None
+
+
+def package_script(entry):
+    pkg = package_data(entry)
+    script = pkg.get("script") if pkg else None
+    return script if isinstance(script, str) and script \
+        else None
+
+
+def package_targets():
+    """{key: {"id", "name"}} for every package-route fleet
+    entry: the doorless rows first (their keys are the
+    canonical short names), then any package entry the
+    doorless table does not name, keyed by its id tail —
+    the same single-sourcing panel_tables gives panels."""
+    out = {}
+    for key, p in DOORLESS.items():
+        entry = fleet_entry(p["id"])
+        if entry is not None and entry_route(entry) \
+                != "plugin":
+            out[key] = {"id": p["id"], "name": p["name"]}
+    fleet, _src = load_fleet()
+    for e in fleet:
+        pid = e.get("id")
+        if not pid or entry_route(e) != "package":
+            continue
+        if any(t["id"] == pid for t in out.values()):
+            continue
+        key = pid.split(".")[-1]
+        if key in out or key in PANELS or key in DOORLESS:
+            key = pid
+        out[key] = {"id": pid,
+                    "name": e.get("name") or key}
+    return out
+
+
+def package_key_for(name):
+    """A package-route entry's key, from any name a surface
+    prints for it (short name, id tail, full id); None when
+    the name is no package-route entry."""
+    targets = package_targets()
+    if name in targets:
+        return name
+    for key, t in targets.items():
+        if t["id"] == name \
+                or t["id"].split(".")[-1] == name:
+            return key
+    return None
+
+
+def state_home():
+    return os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+
+
+def _expand_route_path(path):
+    path = path.replace("${XDG_STATE_HOME}", state_home())
+    if path == "~" or path.startswith("~/"):
+        path = os.path.join(os.path.expanduser("~"),
+                            path[2:] if len(path) > 1 else "")
+    return path
+
+
+def package_receipt(entry):
+    """(record, path): the receipt the route itself writes,
+    parsed. (None, path) when it is absent or unreadable —
+    the path is still returned so verdicts can name it."""
+    pkg = package_data(entry)
+    raw = pkg.get("receipt") if pkg else None
+    if not raw:
+        return None, None
+    path = _expand_route_path(raw)
+    if not os.path.isfile(path):
+        return None, path
+    data = _read_json_file(path)
+    return (data if isinstance(data, dict) else None), path
+
+
+def package_stage_dir(entry):
+    return os.path.join(STATE_DIR, "packages",
+                        (entry.get("id") or "?")
+                        .split(".")[-1])
+
+
+def locate_package(entry, fetch=True):
+    """Locate the entry's package: (dir, how, looked).
+    `looked` names every place tried, for the verdict that
+    follows a failure. fetch=False never clones (list and
+    the TUI's refresh stay local, read-class acts); the
+    grading and running acts pass fetch=True, the same
+    license clone_grade grades under."""
+    pkg = package_data(entry) or {}
+    script = package_script(entry)
+    looked = []
+    if not script:
+        return None, None, looked
+    env_name = pkg.get("locate_env")
+    if env_name:
+        val = os.environ.get(env_name)
+        if val:
+            if os.path.isfile(os.path.join(val, script)):
+                return val, "$%s" % env_name, looked
+            looked.append(("$%s=%s" % (env_name, val),
+                           "no %s there" % script))
+        else:
+            looked.append(("$%s" % env_name, "unset"))
+    stage = package_stage_dir(entry)
+    repo = pkg.get("repo")
+    if repo and fetch:
+        ok, err = clone_or_pull(repo, stage)
+        if ok and os.path.isfile(os.path.join(stage,
+                                              script)):
+            return stage, "fetched from %s" % repo, looked
+        looked.append((repo, err or "the fetch did not "
+                             "land %s" % script))
+    if os.path.isfile(os.path.join(stage, script)):
+        return stage, "the staged package", looked
+    looked.append((stage, "no package staged there"))
+    for cand in pkg.get("dirs") or []:
+        d = _expand_route_path(cand)
+        if os.path.isfile(os.path.join(d, script)):
+            return d, "a package dir named in the fleet " \
+                      "data", looked
+        looked.append((d, "no %s there" % script))
+    return None, None, looked
+
+
+def _looked_text(looked):
+    return "; ".join("%s (%s)" % (place, why)
+                     for place, why in looked) or "nowhere"
+
+
+def package_grade(entry, fetch=False):
+    """The 11016 grade of a package-route entry, from the
+    route's own record:
+      installed  the route's receipt is present and parses
+      current    the receipt's record version is the
+                 located package's record version
+      available  the located package's record is newer
+      ahead      the receipt's record is newer
+      unknown    installed, but no honest grade follows —
+                 no package located, an unreadable record,
+                 versions that cannot be ordered. The
+                 reason rides in `error`; unknown is never
+                 dressed as current.
+    Not installed is installed=False, state None."""
+    out = {"installed": False, "state": None,
+           "current": None, "latest": None, "basis": None,
+           "error": None, "receipt": None,
+           "receiptPath": None, "located": None,
+           "locatedHow": None}
+    pkg = package_data(entry)
+    if pkg is None:
+        out["error"] = "the fleet data carries no package " \
+                       "route for this entry"
+        return out
+    rec, rpath = package_receipt(entry)
+    out["receiptPath"] = rpath
+    if rpath and os.path.isfile(rpath) and rec is None:
+        out["error"] = "the route's receipt (%s) does not " \
+                       "parse — no grade claimed" % rpath
+        return out
+    if rec is None:
+        return out
+    out["installed"] = True
+    out["receipt"] = rec
+    field = pkg.get("receipt_field") or "version"
+    cur = rec.get(field)
+    out["current"] = cur
+    pdir, how, _looked = locate_package(entry, fetch=fetch)
+    out["located"], out["locatedHow"] = pdir, how
+    if not pdir:
+        out["state"] = "unknown"
+        out["basis"] = PKG_BASIS_RECEIPT_ONLY
+        out["error"] = "installed per the route's receipt " \
+            "(%s %s, installed %s) — no package located " \
+            "to grade against; the grade is unknown, " \
+            "never assumed current" % (
+                field, cur or "?",
+                rec.get("installed_at") or "at an unrecorded "
+                "time")
+        return out
+    record_file = pkg.get("record_file")
+    record = None
+    if record_file:
+        data = _read_json_file(os.path.join(pdir,
+                                            record_file))
+        if isinstance(data, dict):
+            record = data
+    if record is None:
+        out["state"] = "unknown"
+        out["basis"] = PKG_BASIS_RECEIPT_ONLY
+        out["error"] = "the located package (%s) carries " \
+            "no readable record (%s) — no grade claimed" \
+            % (pdir, record_file or "none named in the "
+               "route data")
+        return out
+    rfield = pkg.get("record_field") or field
+    lat = record.get(rfield)
+    out["latest"] = lat
+    out["basis"] = PKG_BASIS_RECORD
+    state = classify_versions(cur, lat)
+    out["state"] = state
+    if state == "unknown":
+        out["error"] = "the route's record versions could " \
+            "not be compared (receipt %r, package %r)" \
+            % (cur, lat)
+    return out
+
+
+def _package_no_route(ctx, action, key, pid, entry):
+    """The stated outcome for a package entry whose data
+    records no installer: the truth, named — never a
+    plugin-add offer, never silence."""
+    pkg = package_data(entry)
+    why = (pkg or {}).get("why") or (entry or {}).get("note") \
+        or "the fleet data records no package route for it"
+    msg = ("%s is a package-route entry with no installer "
+           "to run — %s" % (pid, why))
+    if not ctx.json:
+        print(msg)
+    emit(ctx, action, key, [], "no-route", None,
+         extra={"error": msg, "route": "package"}
+         if ctx.json else None)
+    return 1
+
+
+def _package_not_located(ctx, action, key, entry, looked):
+    msg = ("the %s package was not located — looked: %s. "
+           "Place the package at %s%s and retry; the route "
+           "runs from the package itself"
+           % (entry.get("id"),
+              _looked_text(looked),
+              package_stage_dir(entry),
+              (" or set $%s"
+               % package_data(entry)["locate_env"])
+              if (package_data(entry) or {}).get("locate_env")
+              else ""))
+    if not ctx.json:
+        print(msg)
+    emit(ctx, action, key, [], "package-not-located", None,
+         extra={"error": msg, "route": "package",
+                "looked": [list(x) for x in looked]}
+         if ctx.json else None)
+    return 1
+
+
+def _package_argv(entry, pdir, sweep=False):
+    pkg = package_data(entry) or {}
+    args = pkg.get("sweep_args") if sweep else None
+    if args is None:
+        args = pkg.get("args")
+    return [os.path.join(pdir, package_script(entry))] \
+        + list(args or [])
+
+
+def act_install_package(ctx, key, pid, entry):
+    """install for a package-route entry: run the entry's
+    own route. An installed entry is stated, never re-run
+    (update is the refresh act); a package that cannot be
+    located is a stated failure naming every place looked.
+    The run itself rides run_action: the agent gate, the
+    dry-run, and the receipt are the fleet's own."""
+    if not package_script(entry):
+        return _package_no_route(ctx, "install", key, pid,
+                                 entry)
+    grade = package_grade(entry)
+    if grade["installed"]:
+        rec = grade["receipt"] or {}
+        msg = ("%s is already installed by its package "
+               "route (record %s; receipt %s) — stated, "
+               "never re-run; `somacomarchy update %s` "
+               "refreshes it"
+               % (pid, grade["current"] or "?",
+                  grade["receiptPath"] or "?",
+                  key))
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "install", key, [], 0,
+             "verdict: %s" % msg,
+             extra={"state": "installed",
+                    "route": "package",
+                    "check": {"current": grade["current"],
+                              "receipt":
+                                  grade["receiptPath"]}}
+             if ctx.json else None)
+        return 0
+    pdir, how, looked = locate_package(entry)
+    if not pdir:
+        return _package_not_located(ctx, "install", key,
+                                    entry, looked)
+    argv = _package_argv(entry, pdir)
+    if not os.access(argv[0], os.X_OK):
+        msg = "the located route script is not executable: " \
+              "%s" % argv[0]
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "install", key, [], "route-not-executable",
+             None, extra={"error": msg, "route": "package"}
+             if ctx.json else None)
+        return 1
+    if not ctx.json:
+        print("package located: %s (%s) — running its "
+              "route: %s" % (pdir, how, package_script(entry)))
+    code = run_action(ctx, "install", key, argv, SENSITIVE)
+    if code == 0 and not ctx.json:
+        grade = package_grade(entry)
+        if grade["installed"]:
+            print("installed — the route's receipt: %s "
+                  "(record %s)"
+                  % (grade["receiptPath"],
+                     grade["current"] or "?"))
+    return code
+
+
+def act_update_package(ctx, key):
+    """update for a package-route entry: re-run its route —
+    a package route is its own update path (the seat's
+    installer says so on its face: re-running is the
+    update). Runs whether or not the entry is installed;
+    the grade from the route's record is stated first, so
+    the operator sees what the run replaces."""
+    t = package_targets()[key]
+    pid = t["id"]
+    entry = fleet_entry(pid) or {}
+    if not package_script(entry):
+        return _package_no_route(ctx, "update", key, pid,
+                                 entry)
+    begin_grading(ctx)
+    entry = fleet_entry(pid) or {}
+    if not package_script(entry):
+        return _package_no_route(ctx, "update", key, pid,
+                                 entry)
+    pdir, how, looked = locate_package(entry)
+    if not pdir:
+        return _package_not_located(ctx, "update", key,
+                                    entry, looked)
+    argv = _package_argv(entry, pdir)
+    if not os.access(argv[0], os.X_OK):
+        msg = "the located route script is not executable: " \
+              "%s" % argv[0]
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "update", key, [], "route-not-executable",
+             None, extra={"error": msg, "route": "package"}
+             if ctx.json else None)
+        return 1
+    grade = package_grade(entry, fetch=False)
+    if not ctx.json:
+        if grade["installed"]:
+            print("update %s: package route — installed "
+                  "record %s; re-running %s (located %s) "
+                  "is the route's own update path"
+                  % (key, grade["current"] or "?",
+                     package_script(entry), how))
+        else:
+            print("update %s: package route — not yet "
+                  "installed; running %s (located %s) "
+                  "installs it"
+                  % (key, package_script(entry), how))
+    return run_action(ctx, "update", key, argv, SENSITIVE)
+
+
+def act_check_package(ctx, key):
+    """check for a package-route entry: the grade comes
+    from the route's own record (package_grade) — the
+    receipt against the located package's record. Not
+    installed answers like a panel's not-installed; an
+    installed-but-ungradeable entry answers unknown with
+    its reason, never current."""
+    t = package_targets()[key]
+    pid = t["id"]
+    entry = fleet_entry(pid) or {}
+    grade = package_grade(entry, fetch=True)
+    if not grade["installed"]:
+        pkg = package_data(entry)
+        if grade["error"]:
+            reason = grade["error"]
+        elif not package_script(entry):
+            reason = (pkg or {}).get("why") \
+                or (entry or {}).get("note") \
+                or "nothing is installed by design"
+            reason = "package route — %s" % reason
+        else:
+            reason = ("package route — the route's receipt "
+                      "(%s) is absent; `somacomarchy "
+                      "install %s` runs its route"
+                      % (grade["receiptPath"] or "unnamed",
+                         key))
+        msg = "%s: not installed — %s" % (key, reason)
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "check", key, [], "not-installed", None,
+             extra={"error": msg, "route": "package"}
+             if ctx.json else None)
+        return 1
+    state = grade["state"]
+    if state and state != "unknown":
+        summary = "%s: %s (%s -> %s)" % (
+            key, state, grade["current"] or "?",
+            grade["latest"] or "?")
+        verdict = "verdict: %s — %s" % (summary,
+                                        grade["basis"])
+        if not ctx.json:
+            print("%s — %s" % (summary, grade["basis"]))
+        extra = None
+        if ctx.json:
+            extra = {"state": state, "basis": grade["basis"],
+                     "route": "package",
+                     "check": {"current": grade["current"],
+                               "latest": grade["latest"],
+                               "source": "package-record",
+                               "basis": grade["basis"],
+                               "receipt":
+                                   grade["receiptPath"]}}
+        emit(ctx, "check", key, [], 0, verdict, extra=extra)
+        return 0
+    reason = grade["error"] or "no grade could be made"
+    if not ctx.json:
+        print("%s: unknown — %s" % (key, reason))
+    extra = None
+    if ctx.json:
+        extra = {"state": "unknown", "basis": grade["basis"],
+                 "route": "package", "error": reason}
+    emit(ctx, "check", key, [], "unknown", None, extra=extra)
+    return 1
+
+
 def act_install(ctx, name):
     """install <panel|id|all>, driven by the shipped fleet
     data: any fleet entry whose route is a plugin add can be
     installed by short name or full id — the CLI's own entry
-    included, labeled self. Package-route entries refuse
-    with their route named. `install all` is the sweep
-    (act_install_all). A single explicit install is the
-    operator's named intent and runs the add as asked."""
+    included, labeled self. A package-route entry installs
+    by its own route (act_install_package) — never a plugin
+    add. `install all` is the sweep (act_install_all). A
+    single explicit install is the operator's named intent
+    and runs the route as asked."""
     if name == "all":
         return act_install_all(ctx)
     records, id2key, _c = panel_tables()
@@ -1601,20 +2111,9 @@ def act_install(ctx, name):
     entry = fleet_entry(pid)
     route = "plugin" if key in records else entry_route(entry)
     if route != "plugin":
-        note = None
-        for p in DOORLESS.values():
-            if p["id"] == pid:
-                note = p["note"]
-        msg = ("%s is not a plugin-add install — its route "
-               "is package: %s"
-               % (pid, note or "the fleet data carries no "
-                        "plugin-add line for it"))
-        if not ctx.json:
-            print(msg)
-        emit(ctx, "install", key, [], "package-route", None,
-             extra={"error": msg, "route": "package"}
-             if ctx.json else None)
-        return 1
+        pkey = package_key_for(pid) or key
+        return act_install_package(ctx, pkey, pid,
+                                   entry or {})
     if not entry or not entry.get("repo"):
         msg = "%s has no fleet repo to install from" % pid
         if not ctx.json:
@@ -1635,19 +2134,119 @@ def act_install(ctx, name):
     return code
 
 
+def sweep_package(ctx, e, key):
+    """One package-route entry in the install-all sweep:
+    processed, never skipped. Returns (bucket, detail) —
+    bucket is added | current | ahead | stale | failed |
+    unknown | unlocated | bydesign; the caller folds the
+    first five into the sweep's unified counts (the 0.2.1
+    law applies to package rows exactly as to plugin rows)
+    and names the last three in the package addendum.
+    detail: the stale row dict for stale, the reason for
+    unknown, else None. The route run rides the sweep's
+    own gate (act_install_all refused agent callers at
+    the door) and the sweep's argv tail (the seat's
+    --no-restart)."""
+    pid = e["id"]
+    if not package_script(e):
+        pkg = package_data(e)
+        why = (pkg or {}).get("why") or e.get("note") \
+            or "the fleet data records no package route " \
+                 "for it"
+        if not ctx.json:
+            print("%s: package route — nothing to install "
+                  "by design (%s)" % (key, why))
+        return "bydesign", None
+    grade = package_grade(e)
+    if grade["installed"]:
+        state = grade["state"]
+        if state == "available":
+            row = {"id": pid, "key": key,
+                   "installed": grade["current"],
+                   "fleet": grade["latest"]}
+            if not ctx.json:
+                print("%s: present but stale (record %s, "
+                      "package record %s) — update it "
+                      "with: somacomarchy update %s"
+                      % (key, grade["current"] or "?",
+                         grade["latest"] or "?", key))
+            return "stale", row
+        if state == "ahead":
+            if not ctx.json:
+                print("%s: already installed (package "
+                      "route; record ahead of the package: "
+                      "%s > %s) — left as is"
+                      % (key, grade["current"] or "?",
+                         grade["latest"] or "?"))
+            return "ahead", None
+        if state == "current":
+            if not ctx.json:
+                print("%s: already installed (package "
+                      "route; record %s)"
+                      % (key, grade["current"] or "?"))
+            return "current", None
+        if not ctx.json:
+            print("%s: installed (package route) — grade "
+                  "unknown: %s"
+                  % (key, grade["error"] or "no grade "
+                     "could be made"))
+        return "unknown", grade["error"]
+    pdir, _how, looked = locate_package(e)
+    if not pdir:
+        if not ctx.json:
+            print("%s: package route — the package was "
+                  "not located (looked: %s); not installed"
+                  % (key, _looked_text(looked)))
+        return "unlocated", None
+    argv = _package_argv(e, pdir, sweep=True)
+    if not os.access(argv[0], os.X_OK):
+        if not ctx.json:
+            print("%s: package route — the located route "
+                  "script is not executable: %s"
+                  % (key, argv[0]))
+        return "failed", None
+    if ctx.dry_run:
+        if not ctx.json:
+            print("$ %s   [dry-run]" % " ".join(argv))
+        emit(ctx, "install", key, argv, "dry-run", None)
+        return "added", None
+    if ctx.json:
+        proc = subprocess.run(argv, capture_output=True,
+                              text=True)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        out = proc.stdout
+    else:
+        print("$ %s" % " ".join(argv))
+        proc = subprocess.run(argv)
+        out = ""
+    verdict = None
+    for line in out.splitlines():
+        if line.startswith("verdict:"):
+            verdict = line.strip()
+    emit(ctx, "install", key, argv, proc.returncode,
+         verdict)
+    return ("added" if proc.returncode == 0 else "failed"), \
+        None
+
+
 def act_install_all(ctx):
-    """install all: every plugin-route fleet entry not yet
-    installed gets its plugin add, in index order, each one
-    receipted. Already-installed entries are stated, never
-    re-added; package-route entries are named with their
-    route, never offered. One sensitive action, gated once
-    at the door.
+    """install all: every fleet entry not yet installed
+    gets its route, in index order, each one receipted —
+    plugin-route entries by their plugin add, package-route
+    entries by their package route (sweep_package). Already-
+    installed entries are stated, never re-added. One
+    sensitive action, gated once at the door.
 
     The completion line tells the whole truth (v0.2.1, the
     device receipt): an installed row the index has moved
     past is PRESENT BUT STALE — counted as its own bucket,
     with the update verb named — never folded into
-    "already installed" under a bare "complete"."""
+    "already installed" under a bare "complete". Package
+    rows count in the same buckets (v0.2.4); the package
+    addendum names what has no bucket: grades that are
+    unknown with their reason, packages not located, and
+    entries with nothing to install by design."""
     if ctx.actor.startswith("agent") and not ctx.human_present:
         verdict = ("refused: sensitive action requires human "
                    "presence (--human-present)")
@@ -1667,21 +2266,37 @@ def act_install_all(ctx):
     records, by_id, _c = panel_tables()
     for k, p in DOORLESS.items():
         by_id[p["id"]] = k
-    notes = {p["id"]: p["note"] for p in DOORLESS.values()}
-    added, current, stale, packaged, failed = [], [], [], [], []
+    added, current, stale, failed = [], [], [], []
     ahead = []
+    pkg_added, pkg_unknown, pkg_unlocated, pkg_bydesign = \
+        [], [], [], []
     for e in fleet:
         pid = e.get("id")
         if not pid:
             continue
         key = by_id.get(pid) or pid.split(".")[-1]
         if entry_route(e) != "plugin":
-            packaged.append(pid)
-            if not ctx.json:
-                print("%s: package route — not a plugin add "
-                      "(%s)" % (key, notes.get(
-                          pid, "no plugin-add line in the "
-                          "fleet data")))
+            key = package_key_for(pid) or key
+            bucket, detail = sweep_package(ctx, e, key)
+            if bucket == "added":
+                added.append(pid)
+                pkg_added.append(pid)
+            elif bucket == "current":
+                current.append(pid)
+            elif bucket == "ahead":
+                ahead.append(pid)
+                current.append(pid)
+            elif bucket == "stale":
+                stale.append(detail)
+            elif bucket == "failed":
+                failed.append(pid)
+            elif bucket == "unknown":
+                pkg_unknown.append({"id": pid,
+                                    "reason": detail})
+            elif bucket == "unlocated":
+                pkg_unlocated.append(pid)
+            elif bucket == "bydesign":
+                pkg_bydesign.append(pid)
             continue
         man = installed_manifest(pid)
         if man:
@@ -1736,18 +2351,27 @@ def act_install_all(ctx):
              verdict)
         (added if proc.returncode == 0 else failed).append(pid)
     summary = ("install all: %d added, %d already current, "
-               "%d present but stale, %d package-route, "
-               "%d failed"
+               "%d present but stale, %d failed"
                % (len(added), len(current), len(stale),
-                  len(packaged), len(failed)))
+                  len(failed)))
     if ahead:
         summary += " (%d of the current rows are ahead of " \
             "the index)" % len(ahead)
     if stale:
         names = ", ".join("somacomarchy update %s" % s["key"]
                           if s["key"] in records
+                          or package_key_for(s["id"])
                           else s["id"] for s in stale)
         summary += " — stale rows update with: %s" % names
+    if pkg_added or pkg_unknown or pkg_unlocated \
+            or pkg_bydesign:
+        summary += (" — package-route rows: %d installed "
+                    "by their route, %d grade-unknown, "
+                    "%d package not located, %d nothing "
+                    "to install by design"
+                    % (len(pkg_added), len(pkg_unknown),
+                       len(pkg_unlocated),
+                       len(pkg_bydesign)))
     if not ctx.json:
         print(summary)
     code = 0 if not failed else 1
@@ -1756,9 +2380,13 @@ def act_install_all(ctx):
          extra={"summary": {"added": added,
                             "alreadyCurrent": current,
                             "presentButStale": stale,
-                            "packageRoute": packaged,
                             "failed": failed,
-                            "ahead": ahead}}
+                            "ahead": ahead,
+                            "package": {
+                                "added": pkg_added,
+                                "gradeUnknown": pkg_unknown,
+                                "notLocated": pkg_unlocated,
+                                "byDesign": pkg_bydesign}}}
          if ctx.json else None)
     return code
 
@@ -1845,7 +2473,7 @@ def act_list(ctx):
                 continue
             man = installed_manifest(pid)
             key = by_id.get(pid)
-            rows.append({
+            row = {
                 "name": key or pid.split(".")[-1],
                 "id": pid,
                 "fleetVersion": e.get("version"),
@@ -1855,7 +2483,30 @@ def act_list(ctx):
                 "self": pid == "somacomarchy.cli",
                 "panel": key in records,
                 "route": entry_route(e),
-            })
+            }
+            if row["route"] == "package":
+                # A package row's install fact is the
+                # route's own record, not a plugin manifest
+                # (v0.2.4): the receipt's version is the
+                # installed version, and the route data
+                # rides the row so the faces can offer the
+                # route's acts. Local only — list never
+                # fetches a package.
+                grade = package_grade(e)
+                row["package"] = package_data(e)
+                if grade["installed"]:
+                    row["installedVersion"] = \
+                        grade["current"]
+                    rec = grade["receipt"] or {}
+                    row["routeRecord"] = {
+                        "version": grade["current"],
+                        "receipt": grade["receiptPath"],
+                        "installedAt":
+                            rec.get("installed_at")}
+                else:
+                    row["installedVersion"] = None
+                    row["routeRecord"] = None
+            rows.append(row)
     else:
         for key in PANEL_ORDER:
             p = PANELS[key]
@@ -1990,9 +2641,17 @@ def menu(ctx):
                 offers = []
                 for e in fleet:
                     pid = e.get("id")
-                    if not pid or entry_route(e) != "plugin":
+                    if not pid:
                         continue
-                    if installed_manifest(pid):
+                    if entry_route(e) != "plugin":
+                        # a package entry is offered when
+                        # its data records a route and the
+                        # route has not run (v0.2.4)
+                        if not package_script(e):
+                            continue
+                        if package_grade(e)["installed"]:
+                            continue
+                    elif installed_manifest(pid):
                         continue
                     label = by_id.get(pid) \
                         or pid.split(".")[-1]
@@ -2101,6 +2760,10 @@ def main(argv):
     if cmd == "update" and rest == ["--self"]:
         return act_update_self(ctx)
     if cmd == "update":
+        if len(rest) == 1:
+            pkey = package_key_for(rest[0])
+            if pkey:
+                return act_update_package(ctx, pkey)
         key = need_panel(cmd)
         if key is None or key == "usage-error":
             return 2

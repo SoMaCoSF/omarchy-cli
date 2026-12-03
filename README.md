@@ -56,13 +56,20 @@ the next invocation is the updated command, and the verb
 says so).
 
 Installs are fleet-driven too: `somacomarchy install
-<name|id>` installs any plugin-route fleet entry by short
-name or full id — the CLI's own entry included, labeled
-`[self]` — and `somacomarchy install all` sweeps the
-fleet index in order, adding each missing plugin-route
-entry (receipted, one by one), stating the installed
-ones, and naming the package-route entries (seat, theme)
-with their route instead of offering them as plugin adds.
+<name|id>` installs any fleet entry by short name or full
+id — plugin-route entries by their plugin add (the CLI's
+own entry included, labeled `[self]`), package-route
+entries by their own route: the entry's fleet data
+carries the route (installer script, package location,
+the receipt the route writes, the record it grades
+from), `install` runs it, `update` re-runs it, and
+`check` grades from the route's own record. `somacomarchy
+install all` sweeps the fleet index in order, running
+each missing entry's route (receipted, one by one),
+stating the installed ones, and counting package rows in
+the same buckets as plugin rows — an entry whose data
+records no installer (the theme: design-only) states
+that truth wherever it is offered.
 
 ## The TUI
 
@@ -80,9 +87,11 @@ panel's) — over the command's own `--json` output, so
 every action it takes writes the command's invocation
 receipt. Keys follow the fleet's grammar (SOM-DOC-11058):
 `Alt+1..4` switches views, `Ctrl+U` runs the update check,
-`i` installs the selected plugin and `I` installs all
-missing plugins (both through the command's install
-verbs; a package-route row names its route instead),
+`i` installs the selected row and `I` installs all
+missing rows (both through the command's install verbs;
+a package-route row runs its own route through them,
+and `u` re-runs it — a package route is its own update
+path),
 `Ctrl+/` opens the Keys view, `q` / `Esc` backs out.
 `somacomarchy-tui --dump <view>` renders one frame as
 plain text and exits.

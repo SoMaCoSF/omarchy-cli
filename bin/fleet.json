@@ -63,7 +63,7 @@
     "name": "CLI",
     "repo": "https://github.com/SoMaCoSF/omarchy-cli",
     "status": "built",
-    "version": "0.2.3"
+    "version": "0.2.4"
   },
   {
     "id": "somacomarchy.container",
@@ -79,6 +79,20 @@
     "install": null,
     "name": "Imbue Seat",
     "note": "Package route, no plugin repo: install-seat.sh from the somacomarchy seat package seats the Imbue app on a stock Omarchy install. The debug Imbue binary it installs (480 MB) is a build artifact carried in no repo; its ARTIFACT.json and SHA256SUMS are the record.",
+    "package": {
+      "args": [],
+      "dirs": [],
+      "locate_env": "SOMACOMARCHY_SEAT_PACKAGE_DIR",
+      "receipt": "${XDG_STATE_HOME}/omarchy/imbue-seat/installed.json",
+      "receipt_field": "imbue_version",
+      "record_field": "imbue_version",
+      "record_file": "artifact/ARTIFACT.json",
+      "repo": null,
+      "script": "install-seat.sh",
+      "sweep_args": [
+        "--no-restart"
+      ]
+    },
     "repo": null,
     "status": "built",
     "version": "1.0.0"
@@ -88,6 +102,10 @@
     "install": null,
     "name": "Imbue Theme",
     "note": "Design record and theme payload only (SOM-DOC-11008); the bridge plugin is design-only and there is nothing to install yet.",
+    "package": {
+      "script": null,
+      "why": "design-only (SOM-DOC-11008): the theme exists as a design record and a payload skeleton that is not installed anywhere; no installer exists yet — installing it is a device act for a later tranche"
+    },
     "repo": null,
     "status": "design",
     "version": null

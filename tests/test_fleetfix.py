@@ -334,10 +334,17 @@ def main():
                        "https://example.invalid/alpha --enable"],
               str(adds))
         check("D2b: the completion line counts added / "
-              "already current / present but stale",
+              "already current / present but stale — and "
+              "the package row (no route data in this "
+              "fixture) in the v0.2.4 addendum, not as a "
+              "skip count",
               "install all: 1 added, 1 already current, "
-              "1 present but stale, 1 package-route, 0 failed"
-              in p.stdout, p.stdout)
+              "1 present but stale, 0 failed"
+              in p.stdout
+              and "package-route rows: 0 installed by "
+              "their route, 0 grade-unknown, 0 package "
+              "not located, 1 nothing to install by "
+              "design" in p.stdout, p.stdout)
         check("D2b: the stale row names its update verb",
               "forma: present but stale (installed 0.2.0, "
               "fleet 0.3.0) — update it with: somacomarchy "

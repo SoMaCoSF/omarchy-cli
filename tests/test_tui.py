@@ -105,6 +105,14 @@ CHECKS = {
                   "check": {"current": "0.2.2",
                             "latest": "0.2.2"},
                   "exit": 0, "verdict": None},
+    # the package row grades too (v0.2.4): from the route's
+    # own record — here unknown, no package located
+    "seat": {"state": "unknown",
+             "check": {"current": "0.34.48", "latest": None,
+                       "basis": "package route record"},
+             "exit": "unknown",
+             "error": "no package located to grade "
+                      "against"},
 }
 
 def _rec(uuid, ts, actor, action, target, exit_, verdict):
@@ -177,12 +185,20 @@ def main():
     # -- the check action: stubbed verb invoked, grade lands --
     app.check_all()
     called = [c for c in app.runner.calls if c[0] == "check"]
-    check("check action invokes the verb per panel (and "
-          "never for a doorless row)",
+    check("check action invokes the verb per row — "
+          "panels and package rows alike (v0.2.4: a "
+          "package row grades from its route's record; "
+          "before, doorless rows were never checked)",
           ["check", "forma"] in called
           and ["check", "cli"] in called
-          and not any(c[1] == "seat" for c in called),
+          and ["check", "seat"] in called,
           str(called))
+    seat = [r for r in app.rows if r["name"] == "seat"][0]
+    check("the package row's grade lands from its route "
+          "record (unknown, reason stated)",
+          app.grade_of(seat)["state"] == "unknown"
+          and "no package located" in (
+              app.grade_of(seat)["verdict"] or ""))
     forma = [r for r in app.rows if r["name"] == "forma"][0]
     check("the grade lands in the row",
           app.grade_of(forma)["state"] == "available"
@@ -218,13 +234,16 @@ def main():
           ["install", "preflight"] in app.runner.calls
           and app.status.startswith("installed preflight"),
           str(app.runner.calls) + app.status)
-    app.selected = 3  # seat: package-route
+    app.selected = 3  # seat: package-route, no route data
     before = list(app.runner.calls)
     app.handle_key("i")
-    check("i on a package-route row runs nothing and names "
-          "the route",
+    check("i on a package-route row with no recorded "
+          "installer runs nothing and names why (an entry "
+          "WITH route data runs it — the block below)",
           app.runner.calls == before
-          and "package-route" in app.status, app.status)
+          and "package-route" in app.status
+          and "no installer to run" in app.status,
+          app.status)
     app.selected = 1  # forma: already installed
     app.handle_key("i")
     check("i on an installed row states it, never re-adds",
@@ -372,16 +391,110 @@ def main():
           app.runner.calls == before
           and "not installed — i installs it" in app.status,
           app.status)
-    app.selected = 3  # seat, package-route
+    app.selected = 3  # seat, package-route, no route data
     app.handle_key("u")
-    check("u on a package-route row runs nothing and names "
-          "the route",
+    check("u on a package-route row with no recorded "
+          "installer runs nothing and names why",
           app.runner.calls == before
-          and "package-route" in app.status, app.status)
+          and "package-route" in app.status
+          and "no installer to run" in app.status,
+          app.status)
     app.selected = 0  # container, installed
     app.handle_key("i")
     check("i on an installed row now points at u",
           "(u updates it)" in app.status, app.status)
+
+    # -- package rows WITH route data run their route
+    #    (v0.2.4: first-class — the founder's "need to hit
+    #    the not plugin install things too") --
+    LIST_PKG = {"panels": [
+        {"name": "seat", "id": "somacomarchy.imbue-seat",
+         "fleetVersion": "1.0.0", "installedVersion": None,
+         "panel": False, "self": False, "route": "package",
+         "package": {"script": "install-seat.sh"}},
+        {"name": "seat-installed",
+         "id": "somacomarchy.imbue-seat",
+         "fleetVersion": "1.0.0",
+         "installedVersion": "0.34.48",
+         "panel": False, "self": False, "route": "package",
+         "package": {"script": "install-seat.sh"},
+         "routeRecord": {"version": "0.34.48",
+                         "receipt": "/state/installed.json",
+                         "installedAt": "2026-12-03"}},
+        {"name": "theme", "id": "somacomarchy.imbue-theme",
+         "fleetVersion": None, "installedVersion": None,
+         "panel": False, "self": False, "route": "package",
+         "package": {"script": None,
+                     "why": "design-only fixture"}},
+    ]}
+    PKG_ENTRIES = [
+        {"id": "somacomarchy.imbue-seat", "repo": None,
+         "status": "built", "note": "the seat package",
+         "package": {"script": "install-seat.sh"}},
+        {"id": "somacomarchy.imbue-theme", "repo": None,
+         "status": "design", "note": "the theme record",
+         "package": {"script": None,
+                     "why": "design-only fixture"}},
+    ]
+
+    class PkgRunner:
+        def __init__(self):
+            self.calls = []
+            self.cmd = os.path.join(BIN, "somacomarchy")
+
+        def __call__(self, argv):
+            self.calls.append(list(argv))
+            if argv[0] == "list":
+                return LIST_PKG, 0
+            if argv[0] in ("install", "update"):
+                return {"action": argv[0], "exit": 0,
+                        "verdict": None}, 0
+            return None, 1
+
+    app = tui.App(runner=PkgRunner(),
+                  fleet_entries=PKG_ENTRIES, invocations=[])
+    app.refresh()
+    # rows are keyed by name here; the two seat rows share
+    # an id, so select by index (0 missing, 1 installed,
+    # 2 theme)
+    app.selected = 0
+    app.handle_key("i")
+    check("i on a package row with route data runs the "
+          "command's install verb (which runs the route)",
+          ["install", "seat"] in app.runner.calls
+          and app.status.startswith("installed seat"),
+          str(app.runner.calls) + " | " + app.status)
+    app.selected = 0
+    app.handle_key("u")
+    check("u on a package row with route data runs the "
+          "command's update verb (the route re-runs)",
+          ["update", "seat"] in app.runner.calls,
+          str(app.runner.calls))
+    app.selected = 1
+    before = list(app.runner.calls)
+    app.handle_key("i")
+    check("i on an installed package row states it, "
+          "never re-runs (u refreshes it)",
+          app.runner.calls == before
+          and "already installed by its package route"
+          in app.status, app.status)
+    app.selected = 2
+    app.handle_key("i")
+    app.handle_key("u")
+    check("i/u on a design-only package row run nothing "
+          "and name why",
+          app.runner.calls == before
+          and "no installer to run" in app.status
+          and "design-only fixture" in app.status,
+          app.status)
+    app.selected = 1
+    app.view = "detail"
+    text = frame_text(app, height=40)
+    check("detail states the package record from the "
+          "route's receipt",
+          "package route — installed" in text
+          and "0.34.48" in text
+          and "the route's receipt" in text, text[:600])
 
     app = make_app2(runner=UpdateRunner(fail=True))
     app.refresh()
