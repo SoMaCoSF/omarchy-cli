@@ -1079,6 +1079,19 @@ the fix on both trees the same night.
   refusal, verbatim.
 - test_plugin version pins moved to 0.2.5. All prior
   suites unchanged in shape.
+- Totals on the shipped bytes: run_tests 41/41,
+  test_bootstrap 7/7, test_fleetfix 27/27,
+  test_fleetrefresh 12/12, test_install 15/15,
+  test_package 24/24, test_plugin 14/14,
+  test_resolution 13/13, test_self 16/16, test_tui 53/53,
+  test_branch 10/10 — **232 checks, all green**, and the
+  same total again from a fresh clone of the pushed repo.
+  (RYD v0.5.2, the companion ship: 57/57 tree + clone.)
+- The fleet index row bumps (cli 0.2.5, ryd 0.5.2) are
+  the parent agent's act, as before — with one field
+  riding: the index's ryd entry gains
+  "branch": "imbuement-first-class", the field this
+  build's resolution reads (see the fix, above).
 
 ## Honest remainders
 
