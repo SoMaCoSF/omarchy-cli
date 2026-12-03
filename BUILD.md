@@ -34,12 +34,13 @@ flowchart TD
 ```
 
 ```
-manifest.json          id somacomarchy.cli, version 0.1.0
+manifest.json          id somacomarchy.cli, version 0.1.1
 Panel.qml              Status / State / Docs
 Probe.qml              bin/cli-probe on an interval
 Service.qml            headless probe owner (keepLoaded)
 bin/somacomarchy       the command — byte-identical to 11051
-bin/fleet.json         the command's fleet data — byte-identical
+bin/fleet.json         the command's fleet data — a refresh of
+                       the fleet index (see v0.1.1, below)
 bin/aliases.sh         the alias block source — byte-identical
 bin/cli-install        install-cli.sh, name/header adapted
 bin/clilib.py          panel state + the command's install state
@@ -59,8 +60,11 @@ tests/test_plugin.py   the plugin suite (this build)
 - `bin/somacomarchy` is the SOM-DOC-11051 file, unchanged —
   sha256 `d410cce1b02cefd63a6770154c2ee48d1b83059d9d8c210d63648a206e0b268a`,
   verified with `cmp` against the 11051 tree at build time.
-  `bin/fleet.json` (sha256 `4cf752a8…`) and `bin/aliases.sh`
-  (sha256 `72168596…`) are likewise unmodified copies: the
+  `bin/aliases.sh`
+  (sha256 `72168596…`) is likewise an unmodified copy, and
+  `bin/fleet.json` was one at 0.1.0 (sha256 `4cf752a8…`);
+  at 0.1.1 it is a refresh of the fleet index instead (see
+  v0.1.1, below). The three sit beside the command because the
   installer requires all three beside itself, and the command
   reads the fleet data beside its own realpath — in this tree
   both resolve to `bin/`, exactly as they resolved to the
@@ -151,11 +155,37 @@ container's admission, not to a file this carrier invents.
   / unknown, the stale-fetch / fresh-clone fixture (the
   founder's device case: the clone grades, the lagging fetch
   is noted, never a veto), the inflated-fetch fixture, and
-  the clone-failure fallback.
+  the clone-failure fallback. v0.1.1 adds
+  `TestShippedFleetData`: the shipped fleet data lists
+  `somacomarchy.cli` itself, at the index's refreshed rows.
 
 Tallies are recorded in the ship report for this build; the
 suites run green on the final bytes and again from a fresh
 clone of the pushed repo.
+
+## v0.1.1 — the fleet data refresh
+
+The 0.1.0 remainder below named the gap: the shipped
+`bin/fleet.json` was the CLI's staging copy — behind the
+fleet index and missing the CLI's own row. v0.1.1 closes it
+by refresh, not by hand-editing rows: `bin/fleet.json` is
+now a byte-identical copy of the fleet index in
+SoMaCoSF/somacomarchy-plugins (sha256 `15c3d721…`, 10
+entries, `somacomarchy.cli` among them; verified with
+`cmp`). No transform was needed — the command's
+`load_fleet()` reads the same list-of-entries shape the
+index publishes — and the command file does not change:
+its sha256 stands at `d410cce1…`, still the 11051 file.
+One nuance, stated plainly: the printed `list` table is
+drawn from the command's built-in panel table (which
+predates this wrap and has no CLI row), so the CLI's row
+lives in the fleet data the command loads — asserted at
+that level by the plugin suite's new
+`TestShippedFleetData`, which also runs the tree command's
+own loader and `list` against the shipped file. The
+index's CLI row still reads 0.1.0 until the index itself
+is bumped; that bump is the index's own act, not this
+tree's.
 
 ## Honest remainders
 
@@ -166,10 +196,7 @@ clone of the pushed repo.
   grades are suite-proven here; the panel's rendering is
   the box's to prove.
 - The command's own remainders from SOM-DOC-11051 carry over
-  unchanged: the GYST invocation codes are PROVISIONAL, the
-  mem receipt is optional and its absence is stated, and
-  the shipped `fleet.json` is the CLI's staging copy — it
-  does not list `somacomarchy.cli` itself (the command's
-  panel map predates the wrap, and the command does not
-  change). The fleet index in SoMaCoSF/somacomarchy-plugins
-  is where the CLI's own row lives.
+  unchanged: the GYST invocation codes are PROVISIONAL, and
+  the mem receipt is optional and its absence is stated.
+  (The third 0.1.0 remainder — the staging `fleet.json`
+  missing the CLI's own row — is closed by v0.1.1, above.)

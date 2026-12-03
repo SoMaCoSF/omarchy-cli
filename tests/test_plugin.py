@@ -50,7 +50,7 @@ class TestManifestShape(unittest.TestCase):
         with open(os.path.join(TREE, "manifest.json")) as fh:
             manifest = json.load(fh)
         self.assertEqual(manifest["id"], "somacomarchy.cli")
-        self.assertEqual(manifest["version"], "0.1.0")
+        self.assertEqual(manifest["version"], "0.1.1")
         self.assertEqual(manifest["schemaVersion"], 1)
         self.assertTrue(manifest["keepLoaded"])
         self.assertIn("panel", manifest["kinds"])
@@ -248,7 +248,7 @@ class TestUpdateCheck(unittest.TestCase):
     def test_available_current_ahead_unknown(self):
         self.set_repo_version("0.2.0")
         self.assertEqual(self.check()["state"], "available")
-        self.set_repo_version("0.1.0")
+        self.set_repo_version("0.1.1")
         self.assertEqual(self.check()["state"], "current")
         self.set_repo_version("0.0.9")
         out = self.check()
@@ -291,6 +291,67 @@ class TestUpdateCheck(unittest.TestCase):
         self.assertEqual(upstream["source"], "manifest")
         self.assertEqual(upstream["graded"], "fallback")
         self.assertIn("clone", out["plugin"]["reason"])
+
+
+class TestShippedFleetData(unittest.TestCase):
+    """v0.1.1: bin/fleet.json is a refresh of the fleet index
+    (SoMaCoSF/somacomarchy-plugins), not a hand-kept staging
+    copy — it lists the CLI itself among the fleet."""
+
+    def shipped(self):
+        with open(os.path.join(BIN, "fleet.json")) as fh:
+            return json.load(fh)
+
+    def test_shipped_fleet_data_lists_the_cli_itself(self):
+        fleet = self.shipped()
+        self.assertEqual(len(fleet), 10)
+        own = [e for e in fleet if e.get("id") == "somacomarchy.cli"]
+        self.assertEqual(len(own), 1)
+        self.assertEqual(own[0]["repo"],
+                         "https://github.com/SoMaCoSF/omarchy-cli")
+        self.assertEqual(
+            own[0]["install"],
+            "omarchy plugin add "
+            "https://github.com/SoMaCoSF/omarchy-cli --enable")
+        # refreshed rows, not the stale staging copy: the index
+        # versions the 0.1.0 staging file was behind on
+        versions = {e["id"]: e.get("version") for e in fleet}
+        self.assertEqual(versions["somacomarchy.conversation"],
+                         "0.4.1")
+        self.assertEqual(versions["somacomarchy.preflight"],
+                         "0.2.2")
+
+    def test_the_command_loads_its_own_row_from_the_tree(self):
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        env = base_env()
+        env.pop("SOMACOMARCHY_FLEET_JSON", None)
+        with tempfile.TemporaryDirectory() as home:
+            env["HOME"] = home
+            old = dict(os.environ)
+            os.environ.pop("SOMACOMARCHY_FLEET_JSON", None)
+            try:
+                loader = SourceFileLoader("somacomarchy_cmd",
+                                          COMMAND)
+                spec = importlib.util.spec_from_loader(
+                    loader.name, loader)
+                mod = importlib.util.module_from_spec(spec)
+                loader.exec_module(mod)
+                fleet, src = mod.load_fleet()
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+            self.assertEqual(src, os.path.join(BIN, "fleet.json"))
+            entry = mod.fleet_entry("somacomarchy.cli")
+            self.assertIsNotNone(entry)
+            self.assertEqual(entry["repo"],
+                             "https://github.com/SoMaCoSF/omarchy-cli")
+            # and `list` runs against that same shipped data
+            rc, out, err = run([sys.executable, COMMAND, "list"],
+                               env)
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("fleet data: %s"
+                          % os.path.join(BIN, "fleet.json"), out)
 
 
 if __name__ == "__main__":

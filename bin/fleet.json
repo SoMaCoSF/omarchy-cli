@@ -23,7 +23,7 @@
     "name": "Conversation",
     "repo": "https://github.com/SoMaCoSF/omarchy-conversation",
     "status": "built",
-    "version": "0.3.0"
+    "version": "0.4.1"
   },
   {
     "id": "somacomarchy.imbuuid-mem",
@@ -54,6 +54,14 @@
     "install": "omarchy plugin add https://github.com/SoMaCoSF/omarchy-preflight --enable",
     "name": "Preflight",
     "repo": "https://github.com/SoMaCoSF/omarchy-preflight",
+    "status": "built",
+    "version": "0.2.2"
+  },
+  {
+    "id": "somacomarchy.cli",
+    "install": "omarchy plugin add https://github.com/SoMaCoSF/omarchy-cli --enable",
+    "name": "CLI",
+    "repo": "https://github.com/SoMaCoSF/omarchy-cli",
     "status": "built",
     "version": "0.1.0"
   },
