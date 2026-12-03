@@ -108,7 +108,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -654,6 +654,57 @@ def begin_sweep(ctx):
     return info
 
 
+STALE_BANNER = ("fleet data stale — grades may understate "
+                "available updates")
+
+
+def begin_grading(ctx, announce_refreshed=True):
+    """Every grading act refreshes the fleet index first —
+    not only the sweeps. v0.2.1 taught check-all and
+    install-all to refresh (begin_sweep), but the acts the
+    operator actually runs one at a time — a single check,
+    list (the TUI's only data source), a single update —
+    graded against whatever load_fleet() happened to pick:
+    on the founder's box that was the shipped snapshot,
+    re-copied over the index copy's fetch stamp by every
+    cli-install, so the fleet column froze at ship time and
+    updates that existed were never offered (2026-12-03:
+    conversation 0.4.3 / preflight 0.3.0 / container 0.2.0
+    against an index serving 0.4.6 / 0.4.1 / 0.5.1).
+
+    A failed refresh never stops the act: grading proceeds
+    on the freshest local copy, with the staleness printed
+    on the verdict (text) and carried on the run's objects
+    (--json, via ctx.fleet_index) — a stale copy never
+    silently governs a grade. Data the operator named
+    themselves ($SOMACOMARCHY_FLEET_JSON) is not stale; it
+    governs deliberately, and the info says so."""
+    info = dict(refresh_fleet_index())
+    if info.get("ageSeconds") is None:
+        info["ageSeconds"] = LAST_FLEET_INFO.get("ageSeconds")
+    info["stale"] = (not info.get("refreshed")) \
+        and info.get("kind") != "env"
+    if info["stale"]:
+        info["staleNote"] = STALE_BANNER
+    ctx.fleet_index = info
+    if not ctx.json:
+        if info.get("refreshed"):
+            if announce_refreshed:
+                print("fleet index: refreshed from %s @ %s — "
+                      "the grades below read it"
+                      % (info["url"], info.get("head") or "?"))
+        elif info.get("kind") == "env":
+            print("fleet index: %s" % info["note"])
+        else:
+            print("%s (fleet index refresh failed: %s — "
+                  "grading on the %s copy, age %s)"
+                  % (STALE_BANNER,
+                     info.get("error") or "no answer",
+                     info.get("kind") or "snapshot",
+                     format_age(info.get("ageSeconds"))))
+    return info
+
+
 # ---------------- the clone-grade (the check's fallback) ----
 
 CLONE_BASIS_VERBLESS = ("graded from clone; the installed copy "
@@ -1117,6 +1168,7 @@ def act_check(ctx, name):
         return 2
     if key == "doorless":
         return 1
+    begin_grading(ctx)
     return act_check_one(ctx, key)
 
 
@@ -1124,6 +1176,7 @@ def act_update(ctx, key):
     p = record_for(key)
     if p.get("self"):
         return act_update_self(ctx)
+    begin_grading(ctx)
     if not installed_manifest(p["id"]):
         return not_installed(ctx, "update", key)
     verb = bin_path(p["id"], p["update"]) if p.get("update") \
@@ -1345,6 +1398,11 @@ def act_update_self(ctx):
             return proc
         return subprocess.run(argv)
 
+    # The fleet index refreshes before the check grades
+    # (v0.2.3, begin_grading) — placed after the gate and
+    # the dry-run stand-in above, so a refused or rehearsed
+    # self-update does no network work.
+    begin_grading(ctx)
     # 1 — the check grades (its JSON: state at top level,
     # current/latest under "plugin", per updatelib).
     proc = run_step([check_bin], capture=True)
@@ -1768,6 +1826,13 @@ def act_list(ctx):
     and marked self. Installed versions come from the box's
     own manifests. With no fleet data at all, the built-in
     table stands in (stated on the fleet-data line)."""
+    # list is a grading surface — the TUI renders nothing
+    # else — so it refreshes like one (v0.2.3). Its own
+    # footer states the refreshed provenance, so the
+    # refresh itself is not announced twice; a failed
+    # refresh still prints the stale banner above the
+    # table.
+    begin_grading(ctx, announce_refreshed=False)
     fleet, src = load_fleet()
     records, by_id, _c = panel_tables()
     for key, p in DOORLESS.items():

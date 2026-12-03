@@ -88,7 +88,7 @@ import shlex
 import subprocess
 import sys
 
-TUI_VERSION = "0.2.2"
+TUI_VERSION = "0.2.3"
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -346,6 +346,9 @@ class App:
         self.rows = []            # fleet rows (see refresh)
         self.selected = 0
         self.grades = {}          # name -> grade dict
+        self.fleet_data = None    # the list object's fleetData
+        self.fleet_index = None   # its fleetIndex (the refresh
+        # outcome the grading act rode in, v0.2.3)
         self.status = ""
         self.scroll = {"fleet": 0, "detail": 0, "log": 0,
                        "keys": 0}
@@ -383,6 +386,16 @@ class App:
 
     def refresh(self):
         obj, code = self.runner(["list"])
+        if obj:
+            # The data's provenance rides the list object
+            # (v0.2.3): fleetData names the copy the rows were
+            # graded against, fleetIndex the refresh outcome
+            # of the grading act that produced them. The
+            # header states both (fleet_data_line).
+            if isinstance(obj.get("fleetData"), dict):
+                self.fleet_data = obj["fleetData"]
+            if isinstance(obj.get("fleetIndex"), dict):
+                self.fleet_index = obj["fleetIndex"]
         rows = []
         if obj and isinstance(obj.get("panels"), list):
             for p in obj["panels"]:
@@ -506,6 +519,32 @@ class App:
                    "plugin tree carries %s: somacomarchy " \
                    "update --self refreshes the installed " \
                    "copy" % (TUI_VERSION, inst)
+        return None
+
+    def fleet_data_line(self):
+        """The fleet data's age, stated on the face (v0.2.3):
+        the rows above were graded against a copy of the
+        index, and the copy's age is part of the grade. A
+        refresh that failed before this list ran leaves the
+        stale banner here — grades may understate available
+        updates — in gold, beside the self-staleness line;
+        a copy older than the moment it was fetched states
+        its age plainly. Nothing is claimed when no list
+        has run yet or the data's age is unknown."""
+        info = self.fleet_data or {}
+        idx = self.fleet_index or {}
+        age = info.get("ageSeconds")
+        if age is None:
+            age = idx.get("ageSeconds")
+        kind = info.get("kind") or idx.get("kind") \
+            or "snapshot"
+        if idx.get("stale"):
+            return "fleet data stale — grades may " \
+                   "understate available updates (%s copy, " \
+                   "age %s)" % (kind, format_age(age))
+        if age:
+            return "fleet data: %s copy, age %s" \
+                   % (kind, format_age(age))
         return None
 
     def launch_detached(self, args):
@@ -850,6 +889,20 @@ def clip(text, width):
     return text[:max(0, width - 1)] + "…"
 
 
+def format_age(seconds):
+    """The command's age format, mirrored (the TUI states
+    the same ages the command prints)."""
+    if seconds is None:
+        return "unknown age"
+    if seconds < 90:
+        return "%ds" % seconds
+    if seconds < 5400:
+        return "%dm" % (seconds // 60)
+    if seconds < 172800:
+        return "%dh" % (seconds // 3600)
+    return "%dd" % (seconds // 86400)
+
+
 def wrap(text, width, indent=""):
     out = []
     line = indent
@@ -880,6 +933,11 @@ def header_lines(app, width):
     stale = app.self_stale_line()
     if stale:
         lines.append([span(clip(stale, width), GOLD)])
+    data = app.fleet_data_line()
+    if data:
+        idx = app.fleet_index or {}
+        lines.append([span(clip(data, width),
+                           GOLD if idx.get("stale") else DIM)])
     return lines
 
 

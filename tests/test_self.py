@@ -73,6 +73,12 @@ class Env:
         self.env["XDG_STATE_HOME"] = os.path.join(
             self.home, ".local", "state")
         self.env.pop("SOMACOMARCHY_FLEET_JSON", None)
+        # Hermetic grading acts (v0.2.3): list / check /
+        # update refresh the fleet index first; a nonexistent
+        # local target fails fast and grading proceeds on the
+        # shipped snapshot, as specified.
+        self.env["SOMACOMARCHY_INDEX_REPO_URL"] = os.path.join(
+            root, "no-such-index-repo")
         self.inv_log = os.path.join(
             self.home, ".local", "state", "omarchy",
             "somacomarchy-cli", "invocations.jsonl")

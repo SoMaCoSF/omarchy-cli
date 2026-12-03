@@ -727,6 +727,115 @@ install/update statuses carry the command's own verdict
   The fleet index row bump is the parent agent's act, as
   before.
 
+## v0.2.3 — every grading act refreshes the index
+
+The founder's box, 2026-12-03 ~01:24 PT (screenshot): the
+TUI's fleet table showed conversation fleet 0.4.3,
+preflight 0.3.0, container 0.2.0 — the index by then
+served 0.4.6, 0.4.1, 0.5.1. The updates existed; the
+table never offered them, because the data it graded
+against was hours-to-days old and nothing said so.
+
+### Diagnosis
+
+- v0.2.1 taught the SWEEPS to refresh: `begin_sweep`
+  (refresh the index clone, then grade) is called by
+  `act_check` only in its `all` branch and by
+  `act_install_all`. The acts the operator runs one at a
+  time never refreshed at all: `act_list` — the TUI's
+  ONLY data source (its `refresh()` runs `list --json`)
+  — a single `check <panel>`, and a single
+  `update <panel>` all graded against whatever
+  `load_fleet()` picked.
+- What it picked on the box was the shipped snapshot.
+  `load_fleet()` races the index copy's fetch stamp
+  against the snapshot's file mtime, freshest first —
+  and every `cli-install` RE-COPIES the snapshot beside
+  the installed command, stamping ship-time data with
+  copy-time freshness. The founder ran cli-install that
+  evening (the v0.2.2 stale-binary recovery), so the
+  snapshot outranked any earlier index fetch from then
+  on, and its contents — conversation 0.4.3, preflight
+  0.3.0, container 0.2.0, the values in the screenshot —
+  governed every unrefreshed surface. The list footer
+  named the snapshot and its age (the D3 discipline),
+  but the TUI renders the rows, not the footer, and no
+  surface treated the age as part of the grade.
+
+### The fix
+
+- `begin_grading(ctx)` (bin/somacomarchy): the sweep's
+  refresh discipline extended to the single acts. It
+  runs `refresh_fleet_index()`, stores the outcome on
+  `ctx.fleet_index` (so `--json` verdicts carry it via
+  `emit()`), and marks it `stale` when the refresh
+  failed and the data is not operator-named. Hooks:
+  `act_check`'s single branch, `act_list` (its footer
+  already states the refreshed provenance, so the
+  refresh is not announced twice there — a failure still
+  prints), `act_update`'s non-self path, and
+  `act_update_self` after its gate and dry-run stand-in
+  (a refused or rehearsed self-update does no network
+  work). The sweeps keep `begin_sweep` and its wording.
+- The stale verdict, never silent: on a failed refresh
+  the text surfaces print, above the grades —
+  `fleet data stale — grades may understate available
+  updates (fleet index refresh failed: <err> — grading
+  on the <kind> copy, age <age>)` — and `--json` objects
+  carry `fleetIndex.stale: true` with the banner as
+  `fleetIndex.staleNote` and the data's `ageSeconds`.
+  Operator-named data ($SOMACOMARCHY_FLEET_JSON) is not
+  stale: it governs deliberately, and the info says so.
+- The TUI states the age on its face: `App.refresh()`
+  keeps the list object's `fleetData` and `fleetIndex`;
+  the header gains the fleet-data line under the
+  self-staleness line — gold with the stale banner when
+  the refresh behind the list failed, dim with the
+  copy's kind and age otherwise (`fleet data: refreshed
+  copy, age 3m`). No line is claimed before a list has
+  run or when the age is unknown.
+- `load_fleet()`'s freshest-first rule is unchanged:
+  with refresh-first, a successful refresh stamps the
+  index copy newest at every grade, so the contest only
+  decides WHICH local copy grades under a failed
+  refresh — and either grades under the banner. (The
+  fixture work for this build met the contest directly:
+  a two-hour-old index copy loses to a minutes-old
+  snapshot file. That is the box trap's mechanism, and
+  refresh-first is what disarms it — the snapshot's
+  stamp can no longer outlive the next grade.)
+
+### Tests (v0.2.3)
+
+- tests/test_fleetrefresh.py (new): 12 checks —
+  R1: a fixture index advancing between runs (first
+  list grades v1; the second list, no manual step,
+  grades v2; a single check refreshes and grades the
+  advance; the update the stale table never offered
+  lands). R2: a refreshed-then-vanished remote (list
+  and a single check proceed under the stale banner,
+  age stated; --json carries stale: true + the note).
+  R3: the TUI in-process (refresh() follows the index
+  advance; a failed refresh leaves the banner in the
+  header).
+- Hermetic grading: test_self, test_plugin, and
+  test_bootstrap now name a nonexistent local index
+  target (the run_tests v0.2.1 pattern), since list /
+  check / update refresh first — the refresh fails fast
+  and grading proceeds on the snapshot, as specified.
+  Version pins moved to 0.2.3.
+- Totals on the shipped bytes: run_tests 41/41,
+  test_plugin 14/14, test_tui 47/47, test_self 16/16,
+  test_install 15/15, test_resolution 13/13,
+  test_fleetfix 27/27, test_bootstrap 7/7,
+  test_fleetrefresh 12/12 — **192 checks, all green**,
+  and the same total again from a fresh clone of the
+  pushed repo.
+- `bin/somacomarchy` sha256 `ec93bb5f…`, `bin/clitui.py`
+  `8d6127d3…`, `bin/cli-update` `6de977d5…` (unchanged)
+  at 0.2.3. The fleet index row bump is the parent
+  agent's act, as before.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —
@@ -774,3 +883,8 @@ install/update statuses carry the command's own verdict
   the stale shipped snapshot resolves the snapshot's
   fleet (the sweeps refresh first, and list states the
   data's provenance and age — the D3 discipline, kept).
+  v0.2.3 narrows this remainder: the grading acts now
+  refresh first (above), so the snapshot's fleet governs
+  a grade only under a failed refresh, bannered; the
+  non-grading resolutions (open, install target
+  resolution) still read the loaded data as it stands.

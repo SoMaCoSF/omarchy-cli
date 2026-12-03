@@ -63,7 +63,7 @@
     "name": "CLI",
     "repo": "https://github.com/SoMaCoSF/omarchy-cli",
     "status": "built",
-    "version": "0.2.2"
+    "version": "0.2.3"
   },
   {
     "id": "somacomarchy.container",

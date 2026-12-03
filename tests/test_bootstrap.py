@@ -154,6 +154,12 @@ def main():
                 "file://" + os.path.join(remote,
                                          "manifest.json"),
             "CLI_PANEL_STATE_DIR": state,
+            # Hermetic grading acts (v0.2.3): the refreshed
+            # command's list refreshes the fleet index first;
+            # a nonexistent local target fails fast and the
+            # list proceeds on the shipped snapshot.
+            "SOMACOMARCHY_INDEX_REPO_URL": os.path.join(
+                root, "no-such-index-repo"),
             "CLI_PANEL_PLUGINS_DIR": plugins,
         })
         old_cmd = os.path.join(bindir, "somacomarchy")
