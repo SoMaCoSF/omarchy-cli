@@ -1435,8 +1435,17 @@ PNG path for a script, the newest GLB, and a stated
 --out; the missing-Blender refusal names it and runs
 no install first; the agent gate refuses and then
 admits with presence; dry-run plans without running;
-bare `forma` is usage; the full id resolves. Totals in
-the ship record.
+bare `forma` is usage; the full id resolves.
+- Totals on the shipped bytes: run_tests 41/41,
+  test_bootstrap 7/7, test_branch 10/10,
+  test_fleetfix 27/27, test_fleetrefresh 12/12,
+  test_install 15/15, test_package 24/24,
+  test_plugin 14/14, test_qmlrestart 15/15,
+  test_resolution 13/13, test_self 16/16,
+  test_tui 53/53, test_updateall 25/25,
+  test_forma_lane 41/41 — **313 checks, all green**,
+  and the same total again from a fresh clone of the
+  pushed repo.
 
 ### Snapshot and index
 
