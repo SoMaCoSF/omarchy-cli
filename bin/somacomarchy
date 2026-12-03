@@ -125,7 +125,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 PROG = "somacomarchy"
 
 PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
@@ -558,14 +558,49 @@ def _tail(text, limit=200):
     return text[-limit:] if text else ""
 
 
-def clone_or_pull(url, dest):
+def clone_or_pull(url, dest, branch=None):
     """Clone url into dest, or pull when dest already clones
     it. A dest whose origin names a different repo is
-    re-cloned. Returns (ok, error)."""
+    re-cloned. Returns (ok, error).
+
+    With `branch` (v0.2.5: a plugin's declared tracking
+    branch), the clone is OF that branch and an existing dest
+    is fetched, checked out onto it, and fast-forwarded along
+    it — the default branch is never the source. Without it,
+    the behavior is exactly what it was."""
     if os.path.isdir(os.path.join(dest, ".git")):
         rc, out = _run(["git", "-C", dest, "remote", "get-url",
                         "origin"])
         if rc == 0 and out.strip() == url:
+            if branch:
+                rc, out = _run(["git", "-C", dest, "fetch",
+                                "--quiet", "origin", branch],
+                               timeout=180)
+                if rc != 0:
+                    return False, "git fetch of branch %s " \
+                        "failed (exit %s): %s" \
+                        % (branch, rc, _tail(out))
+                rc, out = _run(["git", "-C", dest, "checkout",
+                                "--quiet", branch])
+                if rc != 0:
+                    # A dest cloned before the branch was
+                    # known may lack the local branch: create
+                    # it from the remote's.
+                    rc, out = _run(
+                        ["git", "-C", dest, "checkout",
+                         "--quiet", "-b", branch,
+                         "origin/" + branch])
+                if rc != 0:
+                    return False, "git checkout of branch " \
+                        "%s failed: %s" % (branch, _tail(out))
+                rc, out = _run(["git", "-C", dest, "merge",
+                                "--ff-only", "--quiet",
+                                "origin/" + branch], timeout=180)
+                if rc != 0:
+                    return False, "git merge --ff-only of " \
+                        "branch %s failed (exit %s): %s" \
+                        % (branch, rc, _tail(out))
+                return True, None
             rc, out = _run(["git", "-C", dest, "pull", "--ff-only"],
                            timeout=180)
             if rc == 0:
@@ -576,7 +611,11 @@ def clone_or_pull(url, dest):
     elif os.path.exists(dest):
         shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    rc, out = _run(["git", "clone", "--quiet", url, dest])
+    argv = ["git", "clone", "--quiet"]
+    if branch:
+        argv += ["--branch", branch]
+    argv += [url, dest]
+    rc, out = _run(argv)
     if rc == 0:
         return True, None
     return False, "git clone failed (exit %s): %s" % (rc, _tail(out))
@@ -732,6 +771,27 @@ CLONE_BASIS_GENERIC = ("graded from clone; the installed copy "
                        "predates its update verb")
 
 
+def declared_branch(key):
+    """The branch the panel's plugin tracks, as DATA (v0.2.5)
+    — never from prose. Resolution order: the plugin's own
+    manifest in its installed tree ("branch" field), then the
+    fleet index entry's "branch" field. None when neither
+    record declares one: the default-branch behavior, exactly
+    as before. (RYD is the fleet's branch-tracking plugin:
+    its imbued build lives on imbuement-first-class while
+    master carries an older line.)"""
+    p = record_for(key)
+    man = installed_manifest(p["id"]) or {}
+    branch = man.get("branch")
+    if isinstance(branch, str) and branch.strip():
+        return branch.strip()
+    entry = fleet_entry(p["id"]) or {}
+    branch = entry.get("branch")
+    if isinstance(branch, str) and branch.strip():
+        return branch.strip()
+    return None
+
+
 def clone_dir_for(panel_id):
     return os.path.join(STATE_DIR, "clones", panel_id)
 
@@ -741,19 +801,29 @@ def clone_grade(key, basis):
     repo — the contract's own authority (SOM-DOC-11016:
     installed manifest vs published manifest), used when the
     installed tree cannot grade itself. Returns a dict:
-    {state, current, latest, basis, error, argv}. state is
-    None when no grade could be made at all (the clone
-    failed); state is "unknown" when bytes were read but no
-    honest grade follows (a branch checkout the default-branch
-    clone cannot speak for, versions that cannot be ordered,
-    a clone that is not this plugin). Every such outcome
-    carries its reason in `error` — unknown is a stated
-    reason, never a shrug."""
+    {state, current, latest, basis, error, argv, branch}.
+    state is None when no grade could be made at all (the
+    clone failed); state is "unknown" when bytes were read
+    but no honest grade follows (a checkout on a branch other
+    than the one the plugin DECLARES it tracks, versions that
+    cannot be ordered, a clone that is not this plugin).
+    Every such outcome carries its reason in `error` —
+    unknown is a stated reason, never a shrug.
+
+    Branch (v0.2.5): the clone grades the plugin's DECLARED
+    branch (declared_branch) when one is on record; the
+    refusal fires only when the installed checkout's branch
+    differs from THAT branch. Before v0.2.5 the clone was the
+    default branch and the refusal fired against it — so a
+    branch-tracking plugin (RYD on imbuement-first-class)
+    could never be graded or generically updated at all."""
     p = record_for(key)
     man = installed_manifest(p["id"]) or {}
     cur = man.get("version")
+    branch = declared_branch(key)
     out = {"state": None, "current": cur, "latest": None,
-           "basis": basis, "error": None, "argv": []}
+           "basis": basis, "error": None, "argv": [],
+           "branch": branch}
     entry = fleet_entry(p["id"])
     repo = (entry or {}).get("repo")
     if not repo:
@@ -762,7 +832,10 @@ def clone_grade(key, basis):
         return out
     dest = clone_dir_for(p["id"])
     out["argv"] = ["git", "clone", repo, dest]
-    ok, err = clone_or_pull(repo, dest)
+    if branch:
+        out["argv"] = ["git", "clone", "--branch", branch,
+                       repo, dest]
+    ok, err = clone_or_pull(repo, dest, branch)
     if not ok:
         out["error"] = "the repo clone failed (%s) — no grade " \
             "could be made" % err
@@ -780,7 +853,19 @@ def clone_grade(key, basis):
         return out
     inst_branch = git_branch(plugin_dir(p["id"]))
     clone_branch = git_branch(dest)
-    if inst_branch and clone_branch and inst_branch != clone_branch:
+    if branch:
+        # The clone is of the declared branch by construction;
+        # the refusal is reserved for a checkout that is not
+        # on the branch its own records declare.
+        if inst_branch and inst_branch != branch:
+            out["state"] = "unknown"
+            out["error"] = "the installed copy is a checkout " \
+                "of branch %s; %s declares branch %s — no " \
+                "grade claimed" % (inst_branch, p["id"],
+                                    branch)
+            return out
+    elif inst_branch and clone_branch \
+            and inst_branch != clone_branch:
         out["state"] = "unknown"
         out["error"] = "the installed copy is a checkout of " \
             "branch %s; the clone grades branch %s only — no " \
@@ -1093,6 +1178,7 @@ def emit_clone_grade(ctx, key, grade):
                      "check": {"current": grade["current"],
                                "latest": grade["latest"],
                                "source": "clone",
+                               "branch": grade.get("branch"),
                                "basis": grade["basis"]}}
         emit(ctx, "check", key, grade["argv"], 0, verdict,
              extra=extra)
@@ -1222,6 +1308,14 @@ def act_update(ctx, key):
         # The install predates the contract verbs: the
         # generic apply (the manager's proven path) updates
         # it, instead of stranding it at "no verb exists".
+        # The plugin's OWN verb, when the installed tree
+        # carries one, is always preferred — this existence
+        # test is the whole selection (v0.2.5 finding: the
+        # founder's RYD press went generic because his
+        # installed tree predated bin/ryd-plugin-update, not
+        # because the generic path was preferred; the wall he
+        # hit was the generic path's branch blindness, fixed
+        # in clone_grade).
         return act_update_generic(ctx, key)
     argv = [verb] + p.get("update_args", [])
     return run_action(ctx, "update", key, argv, SENSITIVE)
@@ -1237,8 +1331,11 @@ def act_update_generic(ctx, key):
     sequence (SOM-DOC-11027), run here as one receipted
     sensitive action. `ahead` is refused (an installed build
     newer than the repo is never overwritten — the RYD
-    rule); a branch checkout is refused by clone_grade
-    itself, whose clone cannot speak for it."""
+    rule); a checkout on an undeclared branch is refused by
+    clone_grade itself (v0.2.5: a checkout on the plugin's
+    DECLARED branch grades and applies along that branch —
+    the tree it lands carries the plugin's own update verb,
+    so the next update runs the verb)."""
     p = record_for(key)
     pid = p["id"]
     if ctx.actor.startswith("agent") and not ctx.human_present:

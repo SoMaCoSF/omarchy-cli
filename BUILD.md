@@ -1000,6 +1000,86 @@ install fact.
   lands). The local index clone carries the objects,
   uncommitted, for that act.
 
+## v0.2.5 — the declared branch (the founder's RYD press)
+
+Founder's box, 2026-12-03 ~01:53 PT: the TUI `u` on RYD
+failed at step check — "the installed copy is a checkout
+of branch imbuement-first-class; the clone grades branch
+master only — no grade claimed". The founder authorized
+the fix on both trees the same night.
+
+### Diagnosis (two facts composing one wall)
+
+1. **The press went through the generic apply because the
+   verb did not exist on his box.** `act_update`'s
+   selection is, and was, an existence test: the plugin's
+   own update verb (`bin_path`) is preferred whenever the
+   installed tree carries it; the generic apply is the
+   fallback for verb-less installs. His installed RYD
+   (0.5.0 at an old branch head) predated
+   bin/ryd-plugin-update entirely — the manual `git pull`
+   that later fixed his box is what created the verb. No
+   selection change was needed or made; the preference is
+   now pinned by test (test_branch.py E).
+2. **The generic path was branch-blind.** `clone_grade`
+   cloned the repo's default branch and refused any
+   installed checkout on another branch. RYD tracks
+   imbuement-first-class by design (master carries the
+   older 0.4.0 line), so a branch-tracking plugin could
+   never be graded or generically updated — and RYD's own
+   check verb hardcoded master the same way (fixed in
+   RYD v0.5.2, same tranche).
+
+### The fix
+
+- **The branch is data.** `declared_branch(key)` resolves
+  the plugin's tracking branch from (a) the plugin's own
+  manifest in its installed tree ("branch" field), then
+  (b) the fleet index entry's "branch" field. Prose (the
+  index note was the only place the branch was written)
+  is never read. The CLI resolution reads exactly these
+  two fields — `branch` on the installed manifest.json,
+  `branch` on the fleet.json entry — so the index edit
+  that lands the field is what the box's sweeps will read.
+- **clone_grade grades the declared branch.** The clone
+  is made with `--branch <declared>` (clone_or_pull gained
+  the branch parameter: fetch, check out, fast-forward
+  along the named branch; an existing dest that lacks the
+  local branch creates it from the remote's). The refusal
+  now fires only when the installed checkout's branch
+  differs from the DECLARED branch, and its reason names
+  both. With no declaration anywhere, the code path is
+  byte-for-byte the old one (test_branch.py F).
+- **The generic apply follows.** It grades and replaces
+  from the declared-branch clone; the tree it lands is the
+  branch's — which carries the plugin's own update verb,
+  so the next update runs the verb.
+- The shipped snapshot (bin/fleet.json) is refreshed for
+  the two rows this tranche moves: cli 0.2.5; ryd 0.5.2
+  with "branch": "imbuement-first-class" on its entry.
+- SOM-DOC-11016 prescribes no branch field; this build
+  records the convention here (a plugin that tracks a
+  non-default branch declares it in its manifest; the
+  index mirrors it) rather than amending the contract
+  from one lane.
+
+### Tests (v0.2.5)
+
+- tests/test_branch.py (new): 10 checks — A: check grades
+  available from the declared branch's clone (declaration
+  on the index entry; the installed manifest predates the
+  field). B: the update lands 0.6.0 along the branch
+  through the generic apply, enable sequence run. C: a
+  checkout on an undeclared branch grades unknown naming
+  both branches; update fails at step check, tree
+  untouched. D: the declaration resolves from the
+  plugin's own manifest first. E: a plugin carrying its
+  own update verb is updated by it, never generically.
+  F: no declaration anywhere — the old default-branch
+  refusal, verbatim.
+- test_plugin version pins moved to 0.2.5. All prior
+  suites unchanged in shape.
+
 ## Honest remainders
 
 - The QML is **UNVERIFIED** until it renders on the box —
@@ -1022,10 +1102,11 @@ install fact.
 - v0.2.1's clone-grade is a fallback, not an override: a
   verb that grades — even grading `unknown` — keeps its
   grade, and only a verb-less or non-grading tree falls
-  through to the clone. A branch-checked-out install (the
-  RYD branch build) grades `unknown` from the clone path
-  by design, with the reason stated; its own verbs are
-  the grade there.
+  through to the clone. (Its branch clause is superseded
+  by v0.2.5, above: a branch-checked-out install whose
+  branch is DECLARED now grades from the clone of that
+  branch; the `unknown` grade remains for checkouts on
+  branches nothing declares.)
 - The sweeps' index refresh is best-effort by design: on
   a box with no network the refresh fails, the failure and
   the snapshot's age print on the sweep's face, and the

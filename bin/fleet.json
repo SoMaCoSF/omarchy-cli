@@ -15,7 +15,8 @@
     "note": "The imbued build (v0.5.0: chat, update contract, patch queue) lives on branch imbuement-first-class. A default plugin add installs the default branch; check out imbuement-first-class in the installed folder for the imbued build. Branch head d588d2c carries the update contract, the chat, and the tab conformance build (pushed 2026-12-02, on the founder's tap).",
     "repo": "https://github.com/SoMaCoSF/omarchy-remove-your-data",
     "status": "device-proven",
-    "version": "0.5.0"
+    "version": "0.5.2",
+    "branch": "imbuement-first-class"
   },
   {
     "id": "somacomarchy.conversation",
@@ -63,7 +64,7 @@
     "name": "CLI",
     "repo": "https://github.com/SoMaCoSF/omarchy-cli",
     "status": "built",
-    "version": "0.2.4"
+    "version": "0.2.5"
   },
   {
     "id": "somacomarchy.container",
