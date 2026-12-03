@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11055 | somacomarchy.cli | SoMaCoSF
+"""somacomarchy.cli UI state: this panel's own settings,
+persisted in the panel's state dir across summons.
+
+Panel-editing law (founder, 2026-12-02): every setting lives
+behind a panel control; this verb is the panel's own write
+path, never a hand edit. Settings:
+
+  activeTab   status|state|docs, default status — the tab
+              the panel reopens on.
+  expanded    bool, default false — the window's big shape.
+
+A state file that does not parse starts from defaults (the
+fleet's state verbs' discipline); writes are atomic (tmp +
+rename).
+
+Usage:
+  cli-state get
+  cli-state set <key> <value>
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import clilib as lib  # noqa: E402
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "get":
+        print(json.dumps(lib.load_state(), indent=1))
+        return 0
+    if len(argv) >= 4 and argv[1] == "set":
+        try:
+            state = lib.set_state(argv[2], argv[3])
+        except lib.CliError as exc:
+            print(json.dumps({"error": str(exc)}))
+            return 2
+        print(json.dumps(state, indent=1))
+        return 0
+    print(json.dumps({"error": "usage: cli-state get | "
+                               "set <key> <value>"}))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# cli-install — install or remove the somacomarchy CLI
+# (SOM-DOC-11051) and its alias block. This is install-cli.sh
+# from the 11051 tree, carried into the somacomarchy.cli
+# plugin (SOM-DOC-11055) with only the name and header
+# adapted; the discipline and the embedded installer are
+# unchanged.
+#
+#   cli-install            install / refresh binary + block
+#   cli-install --remove   remove binary + strip the block
+#
+# Discipline (the aliases installer's, SOM-DOC-11035):
+#   - The binary lands in ${SOMACOMARCHY_BIN_DIR:-~/.local/bin}
+#     as `somacomarchy`, with fleet.json beside it (the CLI's
+#     fleet data source). A replaced, differing binary is backed
+#     up as <name>.bk-<YYYYmmdd-HHMMSS> first.
+#   - The alias block lives between its begin/end markers in
+#     ~/.bashrc (and ~/.zshrc if it already exists); nothing
+#     outside the markers is ever touched.
+#   - Idempotent: a second run over an up-to-date install changes
+#     nothing and takes no backup.
+#   - --remove deletes the installed binary + fleet.json and
+#     strips the block. It does NOT touch the invocation log in
+#     ~/.local/state/omarchy/somacomarchy-cli/ (append-only
+#     receipts are the operator's record, not the installer's).
+# One known byte note (inherited from install-aliases.sh): if an
+# rc does not end with a newline, install adds exactly one so
+# the block starts on its own line; --remove restores
+# everything except that one newline.
+
+set -u
+MODE="install"
+[ "${1:-}" = "--remove" ] && MODE="remove"
+[ "${1:-}" = "" ] || [ "${1:-}" = "--remove" ] || {
+  echo "usage: cli-install [--remove]" >&2; exit 2; }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for f in somacomarchy fleet.json aliases.sh; do
+  [ -f "$SCRIPT_DIR/$f" ] || {
+    echo "ERROR: $f not found beside this script" >&2; exit 1; }
+done
+
+MODE="$MODE" SCRIPT_DIR="$SCRIPT_DIR" python3 - << 'PYEOF'
+import filecmp, os, shutil, sys, datetime
+
+mode = os.environ["MODE"]
+src_dir = os.environ["SCRIPT_DIR"]
+begin = "# >>> somacomarchy aliases"
+end = "# <<< somacomarchy aliases"
+stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+home = os.path.expanduser("~")
+bin_dir = os.environ.get("SOMACOMARCHY_BIN_DIR") \
+    or os.path.join(home, ".local", "bin")
+
+def tilde(p):
+    return p.replace(home, "~")
+
+exit_code = 0
+
+# ---- the alias block text ----
+src = open(os.path.join(src_dir, "aliases.sh"), "rb") \
+    .read().decode("utf-8")
+lines = src.split("\n")
+try:
+    b = next(i for i, l in enumerate(lines) if l.startswith(begin))
+    e = next(i for i, l in enumerate(lines) if l.startswith(end))
+except StopIteration:
+    print("ERROR: markers not found in aliases.sh", file=sys.stderr)
+    sys.exit(1)
+block = lines[b:e + 1]
+
+# ---- binary + fleet.json ----
+for name in ("somacomarchy", "fleet.json"):
+    src_f = os.path.join(src_dir, name)
+    dst_f = os.path.join(bin_dir, name)
+    label = tilde(dst_f)
+    if mode == "remove":
+        if os.path.exists(dst_f):
+            os.remove(dst_f)
+            print(f"removed {label}")
+        else:
+            print(f"absent {label}")
+        continue
+    os.makedirs(bin_dir, exist_ok=True)
+    if os.path.exists(dst_f) and filecmp.cmp(src_f, dst_f,
+                                             shallow=False):
+        print(f"unchanged {label}")
+        continue
+    if os.path.exists(dst_f):
+        backup = f"{dst_f}.bk-{stamp}"
+        shutil.copy2(dst_f, backup)
+        shutil.copy2(src_f, dst_f)
+        print(f"updated {label} (backup {tilde(backup)})")
+    else:
+        shutil.copy2(src_f, dst_f)
+        print(f"installed {label}")
+    if name == "somacomarchy":
+        os.chmod(dst_f, 0o755)
+
+# ---- rc alias blocks ----
+targets = [os.path.join(home, ".bashrc")]
+zshrc = os.path.join(home, ".zshrc")
+if os.path.exists(zshrc):
+    targets.append(zshrc)
+
+for rc in targets:
+    name = "~/" + os.path.basename(rc)
+    exists = os.path.exists(rc)
+    content = open(rc, "rb").read().decode("utf-8") if exists else ""
+    cl = content.split("\n")
+    bi = ei = None
+    for i, l in enumerate(cl):
+        if l.startswith(begin) and bi is None:
+            bi = i
+        elif l.startswith(end) and bi is not None:
+            ei = i
+            break
+    if bi is not None and ei is None:
+        print(f"ERROR {name}: begin marker without end marker — "
+              "untouched")
+        exit_code = 1
+        continue
+    if mode == "remove":
+        if bi is None:
+            print(f"no block in {name}")
+            continue
+        backup = f"{rc}.bk-{stamp}"
+        open(backup, "wb").write(content.encode("utf-8"))
+        new = "\n".join(cl[:bi] + cl[ei + 1:])
+        open(rc, "wb").write(new.encode("utf-8"))
+        print(f"removed block from {name} "
+              f"(backup {tilde(backup)})")
+        continue
+    if bi is not None:
+        if cl[bi:ei + 1] == block:
+            print(f"unchanged {name}")
+            continue
+        backup = f"{rc}.bk-{stamp}"
+        open(backup, "wb").write(content.encode("utf-8"))
+        new = "\n".join(cl[:bi] + block + cl[ei + 1:])
+        open(rc, "wb").write(new.encode("utf-8"))
+        print(f"updated block in {name} (backup {tilde(backup)})")
+        continue
+    if exists:
+        backup = f"{rc}.bk-{stamp}"
+        open(backup, "wb").write(content.encode("utf-8"))
+        sep = "" if content == "" or content.endswith("\n") else "\n"
+        new = content + sep + "\n".join(block) + "\n"
+        open(rc, "wb").write(new.encode("utf-8"))
+        print(f"installed block into {name} "
+              f"(backup {tilde(backup)})")
+    else:
+        open(rc, "wb").write(("\n".join(block) + "\n")
+                             .encode("utf-8"))
+        print(f"installed block into {name} (created)")
+
+sys.exit(exit_code)
+PYEOF

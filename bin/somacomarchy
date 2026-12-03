@@ -1,0 +1,851 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11051 | somacomarchy CLI | SoMaCoSF
+"""somacomarchy — the SoMaCoSF fleet CLI for Omarchy.
+
+One command, two faces:
+
+  * a human face — run it bare for a numbered menu, or use the
+    subcommands directly in a terminal;
+  * an agent face — every action is callable non-interactively,
+    and with --json it prints exactly one JSON object
+    {action, target, argv, exit, verdict, invocation, actor,
+    memReceipt} so a Tessera agent (through the caller-layer bins
+    or the conversation panel) can invoke it as a tool.
+
+Every invocation, human or agent, is recorded: a GYST-shaped
+UUID is minted for it (substrate.py discipline — canonical
+fnv1a12 fold, type 0x400, prov CLI 0x2, sha256-low42 tail; ALL
+CODES PROVISIONAL until the K1 sitting) and one line is appended
+to the CLI's own append-only log:
+
+  ${XDG_STATE_HOME:-~/.local/state}/omarchy/somacomarchy-cli/invocations.jsonl
+
+If imbuuid-mem's mem-add is installed on the box, the invocation
+is ALSO receipted there (kind "panel", body.surface
+"somacomarchy-cli"). Presence-detected only — absence is stated
+in the result, never a failure and never a dependency.
+
+Action classes (the fleet's tap discipline, mirroring the
+browser-host approval gate):
+  read       check, list, mem *, serve status, ryd-serve status,
+             preflight, doctor — agent-free.
+  act        open, close, refresh, serve start|stop,
+             ryd-serve start|stop|restart — run and receipt.
+  sensitive  update, install, ryd-install — an agent invocation
+             (actor "agent:<surface>") without --human-present
+             refuses, with a receipt; a human at the terminal
+             (the menu, or the default actor) is the presence.
+
+Verbs are derived from the plugin trees, never invented: each
+panel's check/update bins are its own (UPDATE contract,
+SOM-DOC-11016); a panel with no such verb says so. See BUILD.md
+for the provenance table.
+
+Usage:
+  somacomarchy                      interactive menu
+  somacomarchy open <panel>         summon / toggle a panel
+  somacomarchy close <panel>        same toggle, named honestly
+  somacomarchy check [panel|all]    typed update state(s)
+  somacomarchy update <panel>       run the panel's apply verb
+  somacomarchy install <panel>      omarchy plugin add <repo>
+  somacomarchy refresh              manager-fetch (fleet index)
+  somacomarchy serve <start|stop|status>     Tessera serve
+  somacomarchy ryd-serve <start|stop|status|restart>
+  somacomarchy ryd-install          RYD patch-queue install
+  somacomarchy preflight [args]     run the preflight checks
+  somacomarchy doctor               preflight, if installed
+  somacomarchy mem <tail|search|stats> [args]
+  somacomarchy list                 fleet table + name map
+Global flags: --json, --dry-run, --actor <who>,
+              --human-present (sensitive actions, agent callers)
+Panels: conversation tessera ryd forma mem manager preflight
+        (seat and theme are fleet rows without a panel door;
+        `list` shows their state.)
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+
+VERSION = "0.1.0"
+PROG = "somacomarchy"
+
+PLUGINS_DIR = os.path.join(os.path.expanduser("~"),
+                           ".config", "omarchy", "plugins")
+STATE_DIR = os.path.join(
+    os.environ.get("XDG_STATE_HOME")
+    or os.path.join(os.path.expanduser("~"), ".local", "state"),
+    "omarchy", "somacomarchy-cli")
+LOG_PATH = os.path.join(STATE_DIR, "invocations.jsonl")
+
+# --- the fleet, derived from the trees (BUILD.md provenance) ---
+# door: "own" = the panel's own IPC target; "toggle" = the
+# shell's generic toggle; None = no panel door exists.
+PANELS = {
+    "conversation": {
+        "id": "somacomarchy.conversation", "name": "Conversation",
+        "door": "own",
+        "check": "conversation-update-check",
+        "update": "conversation-update",
+    },
+    "tessera": {
+        "id": "somacomarchy.tessera", "name": "Tessera",
+        "door": "toggle",
+        "check": "tessera-update-check",
+        "update": "plugin-update",
+    },
+    "ryd": {
+        "id": "somacomarchy.removeyourdata", "name": "Remove Your Data",
+        "door": "toggle",
+        "check": "ryd-update-check",
+        "update": "ryd-plugin-update",
+    },
+    "forma": {
+        "id": "somacomarchy.forma", "name": "Forma",
+        "door": "toggle",
+        "check": "forma-update-check",
+        "update": "forma-update",
+    },
+    "mem": {
+        "id": "somacomarchy.imbuuid-mem", "name": "Memory",
+        "door": "toggle",
+        "check": "mem-update-check",
+        "update": "mem-update",
+    },
+    "manager": {
+        "id": "somacomarchy.manager", "name": "Manager",
+        "door": "toggle",
+        # No *-update-check bin exists in the manager tree; its
+        # state readout is manager-probe, its install/update verb
+        # is manager-install <plugin-id> (both derived, BUILD.md).
+        "check": "manager-probe",
+        "update": "manager-install",
+        "update_args": ["somacomarchy.manager"],
+    },
+    "preflight": {
+        "id": "somacomarchy.preflight", "name": "Preflight",
+        "door": "toggle",
+        "check": "preflight-update-check",
+        "update": "preflight-update",
+    },
+}
+PANEL_ORDER = ["conversation", "tessera", "ryd", "forma", "mem",
+               "manager", "preflight"]
+# Fleet rows with no panel door (fleet.json: repo null).
+DOORLESS = {
+    "seat": {"id": "somacomarchy.imbue-seat", "name": "Imbue Seat",
+             "note": "package route (install-seat.sh), no plugin door"},
+    "theme": {"id": "somacomarchy.imbue-theme", "name": "Imbue Theme",
+              "note": "design-only, nothing to install or open yet"},
+}
+
+READ = "read"
+ACT = "act"
+SENSITIVE = "sensitive"
+
+EXIT_REFUSED = 3
+
+
+# ---------------- GYST-shaped invocation UUID ----------------
+# substrate.py discipline: type(12) | ns(12) | ts(24) | ver=8(4)
+# | fractal(12) | var=0b10(2) | prov(4) | sig(16) | rand(42);
+# canonical fold fnv1a12(label); tail = low 42 bits of sha256 of
+# the canonical record (the sha256-low42 tail of the live lanes).
+# Type 0x400 (MEMORY) and prov 0x2 (CLI) are PROVISIONAL codes.
+
+def _fnv1a32(label):
+    h = 0x811C9DC5
+    for b in label.encode("utf-8"):
+        h ^= b
+        h = (h * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def _fnv1a12(label):
+    h = _fnv1a32(label)
+    return (h ^ (h >> 12)) & 0xFFF
+
+
+def mint_invocation_uuid(record):
+    canon = json.dumps(record, sort_keys=True, separators=(",", ":"))
+    tail = int.from_bytes(hashlib.sha256(canon.encode()).digest()[:8],
+                          "big") & ((1 << 42) - 1)
+    ts = int(time.time()) & 0xFFFFFF
+    ns = _fnv1a12("lane:somacomarchy-cli")
+    value = ((0x400 << 116) | (ns << 104) | (ts << 80) | (8 << 76)
+             | (0 << 64) | (0b10 << 62) | (0x2 << 58) | (0 << 42)
+             | tail)
+    h = "%032x" % value
+    return "%s-%s-%s-%s-%s" % (h[0:8], h[8:12], h[12:16], h[16:20],
+                               h[20:32])
+
+
+# ---------------- fleet data ----------------
+
+def load_fleet():
+    """fleet.json: $SOMACOMARCHY_FLEET_JSON, then beside this
+    script (the installer copies it next to the binary), then the
+    installed manager's bundled fleet.seed.json."""
+    candidates = []
+    env = os.environ.get("SOMACOMARCHY_FLEET_JSON")
+    if env:
+        candidates.append(env)
+    here = os.path.dirname(os.path.realpath(__file__))
+    candidates.append(os.path.join(here, "fleet.json"))
+    candidates.append(os.path.join(
+        PLUGINS_DIR, "somacomarchy.manager", "fleet.seed.json"))
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                with open(path) as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    return data, path
+            except (OSError, ValueError):
+                continue
+    return [], None
+
+
+def fleet_entry(panel_id):
+    fleet, _ = load_fleet()
+    for entry in fleet:
+        if entry.get("id") == panel_id:
+            return entry
+    return None
+
+
+def plugin_dir(panel_id):
+    return os.path.join(PLUGINS_DIR, panel_id)
+
+
+def installed_manifest(panel_id):
+    path = os.path.join(plugin_dir(panel_id), "manifest.json")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def bin_path(panel_id, verb):
+    path = os.path.join(plugin_dir(panel_id), "bin", verb)
+    return path if os.path.isfile(path) else None
+
+
+# ---------------- invocation recording ----------------
+
+class Context:
+    def __init__(self, json_mode=False, dry_run=False, actor="human",
+                 human_present=False):
+        self.json = json_mode
+        self.dry_run = dry_run
+        self.actor = actor
+        self.human_present = human_present
+
+
+def record_invocation(ctx, action, target, argv, exit_state, verdict):
+    """Append the invocation record; receipt into imbuuid-mem
+    when its mem-add is present. Returns (uuid, mem_state) where
+    mem_state is recorded | absent | failed. Never raises."""
+    base = {"actor": ctx.actor, "action": action, "target": target,
+            "argv": argv, "exit": exit_state, "verdict": verdict,
+            "ts_epoch": int(time.time()),
+            # An invocation is an event, not a content record:
+            # two identical calls in the same second are two
+            # invocations, so the canon carries a per-invocation
+            # nonce. The tail is still sha256-low42 over it.
+            "nonce": os.urandom(8).hex()}
+    uuid = mint_invocation_uuid(base)
+    record = {"uuid": uuid,
+              "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+              "actor": ctx.actor, "action": action,
+              "target": target, "argv": argv,
+              "exit": exit_state, "verdict": verdict}
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(LOG_PATH, "a") as f:
+            f.write(json.dumps(record) + "\n")
+    except OSError:
+        pass  # the log is a receipt, not a gate; stated in BUILD.md
+    mem_state = "absent"
+    mem_add = bin_path("somacomarchy.imbuuid-mem", "mem-add")
+    if mem_add and os.access(mem_add, os.X_OK):
+        body = {"surface": "somacomarchy-cli", "invocation": uuid,
+                "action": action, "target": target,
+                "actor": ctx.actor, "exit": exit_state,
+                "verdict": verdict}
+        summary = "somacomarchy %s %s — exit %s" % (
+            action, target or "-", exit_state)
+        try:
+            proc = subprocess.run(
+                [mem_add, "--kind", "panel",
+                 "--source", "somacomarchy-cli",
+                 "--summary", summary, "--body", json.dumps(body)],
+                capture_output=True, text=True, timeout=30)
+            mem_state = "recorded" if proc.returncode == 0 else "failed"
+        except (OSError, subprocess.SubprocessError):
+            mem_state = "failed"
+    return uuid, mem_state
+
+
+# ---------------- running things ----------------
+
+def emit(ctx, action, target, argv, exit_state, verdict, extra=None):
+    uuid, mem_state = record_invocation(ctx, action, target, argv,
+                                        exit_state, verdict)
+    if ctx.json:
+        out = {"action": action, "target": target, "argv": argv,
+               "exit": exit_state, "verdict": verdict,
+               "invocation": uuid, "actor": ctx.actor,
+               "memReceipt": mem_state}
+        if extra:
+            out.update(extra)
+        print(json.dumps(out))
+    return uuid, mem_state
+
+
+def run_action(ctx, action, target, argv, cls):
+    """Class gate + execute + record. Returns the exit code."""
+    if (cls == SENSITIVE and ctx.actor.startswith("agent")
+            and not ctx.human_present):
+        verdict = ("refused: sensitive action requires human "
+                   "presence (--human-present)")
+        if not ctx.json:
+            print("REFUSED %s %s — %s" % (action, target or "", verdict))
+        emit(ctx, action, target, argv, "refused", verdict)
+        return EXIT_REFUSED
+    if ctx.dry_run:
+        if not ctx.json:
+            print("$ %s   [dry-run]" % " ".join(argv))
+        emit(ctx, action, target, argv, "dry-run", None)
+        return 0
+    if ctx.json:
+        # Exactly one JSON object on stdout: the verb's own
+        # output is captured, never streamed; its verdict line
+        # and (for check verbs) its parsed JSON ride in ours.
+        proc = subprocess.run(argv, capture_output=True, text=True)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        out = proc.stdout
+        code = proc.returncode
+    else:
+        print("$ %s" % " ".join(argv))
+        proc = subprocess.run(argv)
+        out = ""
+        code = proc.returncode
+    verdict = None
+    for line in out.splitlines():
+        if line.startswith("verdict:"):
+            verdict = line.strip()
+    extra = None
+    if ctx.json and action == "check" and out.strip():
+        try:
+            parsed = json.loads(out)
+            if isinstance(parsed, dict):
+                extra = {"state": parsed.get("state"),
+                         "check": parsed}
+        except ValueError:
+            extra = {"checkRaw": out.strip()[:2000]}
+    emit(ctx, action, target, argv, code, verdict, extra=extra)
+    return code
+
+
+def not_installed(ctx, action, key):
+    p = PANELS[key]
+    msg = ("%s is not installed (%s missing) — install it with: "
+           "somacomarchy install %s"
+           % (p["id"], plugin_dir(p["id"]), key))
+    if not ctx.json:
+        print(msg)
+    emit(ctx, action, key, [], "not-installed", None,
+         extra={"error": msg} if ctx.json else None)
+    return 1
+
+
+def resolve_panel(ctx, action, name):
+    """Short name or full id -> short name; None + exit 2."""
+    if name in PANELS:
+        return name
+    if name in DOORLESS:
+        p = DOORLESS[name]
+        msg = "%s (%s): %s" % (p["name"], p["id"], p["note"])
+        if not ctx.json:
+            print(msg)
+        emit(ctx, action, name, [], "no-door", None,
+             extra={"error": msg} if ctx.json else None)
+        return "doorless"
+    for key, p in PANELS.items():
+        if p["id"] == name:
+            return key
+    return None
+
+
+def usage(stream):
+    stream.write(USAGE_TEXT)
+
+
+USAGE_TEXT = """usage: somacomarchy [--json] [--dry-run] [--actor <who>]
+                    [--human-present] <command> [args]
+       somacomarchy            interactive menu
+commands:
+  open <panel>      close <panel>     summon / toggle a panel
+  check [panel|all]                   typed update state(s)
+  update <panel>                      run the panel's apply verb
+  install <panel>                     omarchy plugin add <repo>
+  refresh                             manager-fetch (fleet index)
+  serve <start|stop|status>           Tessera serve control
+  ryd-serve <start|stop|status|restart>
+  ryd-install                         RYD patch-queue install
+  preflight [args]                    run the preflight checks
+  doctor                              preflight, if installed
+  mem <tail|search|stats> [args]      memory store verbs
+  list                                fleet table + name map
+panels: conversation tessera ryd forma mem manager preflight
+        seat theme (fleet rows without a panel door)
+"""
+
+
+# ---------------- actions ----------------
+
+def act_open(ctx, key, action="open"):
+    p = PANELS[key]
+    if not installed_manifest(p["id"]):
+        return not_installed(ctx, action, key)
+    if p["door"] == "own":
+        argv = ["omarchy-shell", p["id"], "open"]
+    else:
+        argv = ["omarchy-shell", "shell", "toggle", p["id"]]
+    return run_action(ctx, action, key, argv, ACT)
+
+
+def act_check_one(ctx, key):
+    p = PANELS[key]
+    if not installed_manifest(p["id"]):
+        return not_installed(ctx, "check", key)
+    verb = bin_path(p["id"], p["check"])
+    if not verb:
+        msg = "%s has no %s bin in its tree — no check verb exists" \
+              % (p["id"], p["check"])
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "check", key, [], "no-verb", None,
+             extra={"error": msg} if ctx.json else None)
+        return 1
+    argv = [verb]
+    if ctx.dry_run:
+        if not ctx.json:
+            print("$ %s   [dry-run]" % verb)
+        emit(ctx, "check", key, argv, "dry-run", None)
+        return 0
+    proc = subprocess.run(argv, capture_output=True, text=True)
+    out = proc.stdout
+    state, summary = None, None
+    try:
+        parsed = json.loads(out)
+        if isinstance(parsed, dict):
+            state = parsed.get("state")
+            cur, lat = parsed.get("current"), parsed.get("latest")
+            summary = "%s: %s" % (key, state)
+            if cur or lat:
+                summary += " (%s -> %s)" % (cur or "?", lat or "?")
+    except ValueError:
+        parsed = None
+    if not ctx.json:
+        if summary:
+            print(summary)
+        else:
+            sys.stdout.write(out)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+    extra = None
+    if ctx.json:
+        extra = {"state": state}
+        if isinstance(parsed, dict):
+            extra["check"] = parsed
+        elif out.strip():
+            extra["checkRaw"] = out.strip()[:2000]
+    verdict = None
+    for line in out.splitlines():
+        if line.startswith("verdict:"):
+            verdict = line.strip()
+    emit(ctx, "check", key, argv, proc.returncode, verdict,
+         extra=extra)
+    return proc.returncode
+
+
+def act_check(ctx, name):
+    if name in (None, "all"):
+        codes = []
+        for key in PANEL_ORDER:
+            if installed_manifest(PANELS[key]["id"]):
+                codes.append(act_check_one(ctx, key))
+            elif not ctx.json:
+                print("%s: not installed" % key)
+        return 0 if all(c == 0 for c in codes) else 1
+    key = resolve_panel(ctx, "check", name)
+    if key is None:
+        usage(sys.stderr)
+        return 2
+    if key == "doorless":
+        return 1
+    return act_check_one(ctx, key)
+
+
+def act_update(ctx, key):
+    p = PANELS[key]
+    if not installed_manifest(p["id"]):
+        return not_installed(ctx, "update", key)
+    verb = bin_path(p["id"], p["update"])
+    if not verb:
+        msg = "%s has no %s bin in its tree — no update verb exists" \
+              % (p["id"], p["update"])
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "update", key, [], "no-verb", None,
+             extra={"error": msg} if ctx.json else None)
+        return 1
+    argv = [verb] + p.get("update_args", [])
+    return run_action(ctx, "update", key, argv, SENSITIVE)
+
+
+def act_install(ctx, key):
+    p = PANELS[key]
+    entry = fleet_entry(p["id"])
+    if not entry or not entry.get("repo"):
+        msg = "%s has no fleet repo to install from" % p["id"]
+        if not ctx.json:
+            print(msg)
+        emit(ctx, "install", key, [], "no-repo", None,
+             extra={"error": msg} if ctx.json else None)
+        return 1
+    argv = ["omarchy", "plugin", "add", entry["repo"], "--enable"]
+    code = run_action(ctx, "install", key, argv, SENSITIVE)
+    note = entry.get("note")
+    if note and not ctx.json and code == 0:
+        print("note: %s" % note)
+    return code
+
+
+def act_refresh(ctx):
+    verb = bin_path("somacomarchy.manager", "manager-fetch")
+    if not verb:
+        return not_installed(ctx, "refresh", "manager")
+    return run_action(ctx, "refresh", "manager", [verb], ACT)
+
+
+def act_serve(ctx, sub, which="tessera"):
+    if which == "tessera":
+        pid, verb, action = "somacomarchy.tessera", "tessera-serve", \
+            "serve"
+        key = "tessera"
+    else:
+        pid, verb, action = "somacomarchy.removeyourdata", \
+            "ryd-serve", "ryd-serve"
+        key = "ryd"
+    path = bin_path(pid, verb)
+    if not path:
+        return not_installed(ctx, action, key)
+    cls = READ if sub == "status" else ACT
+    if sub == "restart":  # ryd-serve has start|stop|status only;
+        code = run_action(ctx, action, "stop", [path, "stop"], ACT)
+        if code != 0:
+            return code
+        return run_action(ctx, action, "start", [path, "start"], ACT)
+    return run_action(ctx, action, sub, [path, sub], cls)
+
+
+def act_ryd_install(ctx):
+    verb = bin_path("somacomarchy.removeyourdata", "ryd-install")
+    if not verb:
+        return not_installed(ctx, "ryd-install", "ryd")
+    return run_action(ctx, "ryd-install", "ryd", [verb], SENSITIVE)
+
+
+def act_preflight(ctx, extra_args, action="preflight"):
+    verb = bin_path("somacomarchy.preflight", "preflight-run")
+    if not verb:
+        if not ctx.json:
+            print("preflight plugin is not installed — install it "
+                  "with: somacomarchy install preflight")
+        return not_installed(ctx, action, "preflight")
+    return run_action(ctx, action, "preflight",
+                      [verb] + list(extra_args), READ)
+
+
+def act_mem(ctx, sub, extra_args):
+    verbs = {"tail": "mem-tail", "search": "mem-search",
+             "stats": "mem-stats"}
+    verb = bin_path("somacomarchy.imbuuid-mem", verbs[sub])
+    if not verb:
+        return not_installed(ctx, "mem", "mem")
+    return run_action(ctx, "mem", sub, [verb] + list(extra_args),
+                      READ)
+
+
+def act_list(ctx):
+    fleet, src = load_fleet()
+    versions = {e.get("id"): e.get("version") for e in fleet}
+    if not ctx.json:
+        print("%-12s %-28s %-10s %-10s %s"
+              % ("name", "id", "fleet", "installed", "repo"))
+        for key in PANEL_ORDER:
+            p = PANELS[key]
+            man = installed_manifest(p["id"])
+            entry = fleet_entry(p["id"])
+            print("%-12s %-28s %-10s %-10s %s" % (
+                key, p["id"], versions.get(p["id"]) or "-",
+                (man or {}).get("version", "—") if man else "—",
+                (entry or {}).get("repo") or "-"))
+        for key, p in DOORLESS.items():
+            print("%-12s %-28s %-10s %-10s %s" % (
+                key, p["id"], versions.get(p["id"]) or "-", "—",
+                p["note"]))
+        print("fleet data: %s" % (src or "unavailable"))
+    rows = []
+    for key in PANEL_ORDER:
+        p = PANELS[key]
+        man = installed_manifest(p["id"])
+        rows.append({"name": key, "id": p["id"],
+                     "fleetVersion": versions.get(p["id"]),
+                     "installedVersion":
+                         (man or {}).get("version") if man else None})
+    emit(ctx, "list", None, [], 0, None,
+         extra={"panels": rows} if ctx.json else None)
+    return 0
+
+
+# ---------------- interactive menu ----------------
+
+def _pick(title, items):
+    """items: [(label, value)]; returns value or None."""
+    print("\n%s" % title)
+    for i, (label, _) in enumerate(items, 1):
+        print("  %d  %s" % (i, label))
+    print("  0  back")
+    try:
+        raw = input("select> ").strip()
+    except EOFError:
+        return None
+    if not raw.isdigit():
+        return None
+    n = int(raw)
+    if n == 0 or n > len(items):
+        return None
+    return items[n - 1][1]
+
+
+def menu(ctx):
+    print("somacomarchy %s — the SoMaCoSF fleet on Omarchy" % VERSION)
+    print("every action prints the exact command it runs, and "
+          "every invocation is recorded.")
+    while True:
+        print("\n== somacomarchy ==")
+        print("  1  Panels    open / toggle a panel")
+        print("  2  Updates   check states, update a panel")
+        print("  3  Fleet     refresh, preflight, install, list")
+        print("  4  Services  Tessera serve, RYD serve")
+        print("  5  Memory    tail / search / stats")
+        print("  0  quit")
+        try:
+            raw = input("select> ").strip()
+        except EOFError:
+            return 0
+        if raw in ("0", "q", "quit", "exit"):
+            return 0
+        if raw == "1":
+            items = [(PANELS[k]["name"], k) for k in PANEL_ORDER]
+            items += [(DOORLESS[k]["name"], k) for k in DOORLESS]
+            key = _pick("Panels — open / toggle:", items)
+            if key in PANELS:
+                act_open(ctx, key)
+            elif key in DOORLESS:
+                resolve_panel(ctx, "open", key)
+        elif raw == "2":
+            sub = _pick("Updates:", [("check all", "all")]
+                        + [("check %s" % k, "check:" + k)
+                           for k in PANEL_ORDER]
+                        + [("update %s" % k, "update:" + k)
+                           for k in PANEL_ORDER])
+            if sub == "all":
+                act_check(ctx, "all")
+            elif sub and sub.startswith("check:"):
+                act_check(ctx, sub.split(":", 1)[1])
+            elif sub and sub.startswith("update:"):
+                act_update(ctx, sub.split(":", 1)[1])
+        elif raw == "3":
+            sub = _pick("Fleet:", [("refresh (manager-fetch)",
+                                    "refresh"),
+                                   ("run preflight", "preflight"),
+                                   ("install a plugin", "install"),
+                                   ("list the fleet", "list")])
+            if sub == "refresh":
+                act_refresh(ctx)
+            elif sub == "preflight":
+                act_preflight(ctx, [])
+            elif sub == "list":
+                act_list(ctx)
+            elif sub == "install":
+                missing = [k for k in PANEL_ORDER
+                           if not installed_manifest(PANELS[k]["id"])
+                           and (fleet_entry(PANELS[k]["id"]) or {})
+                           .get("repo")]
+                if not missing:
+                    print("nothing installable is missing")
+                else:
+                    key = _pick("Install:",
+                                [(PANELS[k]["name"], k)
+                                 for k in missing])
+                    if key:
+                        act_install(ctx, key)
+        elif raw == "4":
+            sub = _pick("Services:",
+                        [("Tessera serve status", "tessera:status"),
+                         ("Tessera serve start", "tessera:start"),
+                         ("Tessera serve stop", "tessera:stop"),
+                         ("RYD serve status", "ryd:status"),
+                         ("RYD serve restart", "ryd:restart"),
+                         ("RYD install (patch queue)", "ryd:install")])
+            if sub and sub.startswith("tessera:"):
+                act_serve(ctx, sub.split(":", 1)[1], "tessera")
+            elif sub and sub.startswith("ryd:"):
+                what = sub.split(":", 1)[1]
+                if what == "install":
+                    act_ryd_install(ctx)
+                else:
+                    act_serve(ctx, what, "ryd")
+        elif raw == "5":
+            sub = _pick("Memory:", [("tail", "tail"),
+                                     ("search", "search"),
+                                     ("stats", "stats")])
+            if sub == "tail":
+                act_mem(ctx, "tail", [])
+            elif sub == "stats":
+                act_mem(ctx, "stats", [])
+            elif sub == "search":
+                try:
+                    q = input("search> ").strip()
+                except EOFError:
+                    q = ""
+                if q:
+                    act_mem(ctx, "search", [q])
+        else:
+            print("unknown selection: %r" % raw)
+
+
+# ---------------- main ----------------
+
+def main(argv):
+    args = list(argv[1:])
+    json_mode = "--json" in args
+    dry_run = "--dry-run" in args
+    human_present = "--human-present" in args
+    actor = "human"
+    cleaned = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--actor" and i + 1 < len(args):
+            actor = args[i + 1]
+            i += 2
+        elif a.startswith("--actor="):
+            actor = a.split("=", 1)[1]
+            i += 1
+        elif a in ("--json", "--dry-run", "--human-present"):
+            i += 1
+        else:
+            cleaned.append(a)
+            i += 1
+    ctx = Context(json_mode=json_mode, dry_run=dry_run, actor=actor,
+                  human_present=human_present)
+    if not cleaned:
+        if json_mode:
+            print(json.dumps({"error": "the menu is human-only; "
+                                       "pass a subcommand"}))
+            return 2
+        return menu(ctx)
+    cmd, rest = cleaned[0], cleaned[1:]
+
+    def need_panel(action):
+        if len(rest) != 1:
+            usage(sys.stderr)
+            return None
+        key = resolve_panel(ctx, action, rest[0])
+        if key is None:
+            print("unknown panel: %s" % rest[0], file=sys.stderr)
+            usage(sys.stderr)
+            return "usage-error"
+        return key
+
+    if cmd in ("open", "close"):
+        key = need_panel(cmd)
+        if key is None:
+            return 2
+        if key == "usage-error":
+            return 2
+        if key == "doorless":
+            return 1
+        return act_open(ctx, key, action=cmd)
+    if cmd == "check":
+        if len(rest) > 1:
+            usage(sys.stderr)
+            return 2
+        return act_check(ctx, rest[0] if rest else "all")
+    if cmd == "update":
+        key = need_panel(cmd)
+        if key is None or key == "usage-error":
+            return 2
+        if key == "doorless":
+            return 1
+        return act_update(ctx, key)
+    if cmd == "install":
+        key = need_panel(cmd)
+        if key is None or key == "usage-error":
+            return 2
+        if key == "doorless":
+            return 1
+        return act_install(ctx, key)
+    if cmd == "refresh":
+        return act_refresh(ctx)
+    if cmd == "serve":
+        if len(rest) != 1 or rest[0] not in ("start", "stop",
+                                             "status"):
+            usage(sys.stderr)
+            return 2
+        return act_serve(ctx, rest[0], "tessera")
+    if cmd == "ryd-serve":
+        if len(rest) != 1 or rest[0] not in (
+                "start", "stop", "status", "restart"):
+            usage(sys.stderr)
+            return 2
+        return act_serve(ctx, rest[0], "ryd")
+    if cmd == "ryd-install":
+        return act_ryd_install(ctx)
+    if cmd == "preflight":
+        return act_preflight(ctx, rest)
+    if cmd == "doctor":
+        return act_preflight(ctx, rest, action="doctor")
+    if cmd == "mem":
+        if not rest or rest[0] not in ("tail", "search", "stats"):
+            usage(sys.stderr)
+            return 2
+        return act_mem(ctx, rest[0], rest[1:])
+    if cmd == "list":
+        return act_list(ctx)
+    if cmd in ("-h", "--help", "help"):
+        usage(sys.stdout)
+        return 0
+    if cmd in ("--version", "version"):
+        print("somacomarchy %s" % VERSION)
+        return 0
+    print("unknown command: %s" % cmd, file=sys.stderr)
+    usage(sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

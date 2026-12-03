@@ -1,0 +1,24 @@
+#!/bin/bash
+# Ghost Catalog: SOM-DOC-11055 | somacomarchy.cli | SoMaCoSF
+# somacomarchy.cli: restart the shell so newly installed or
+# updated plugin QML actually loads — detached with a 2s delay,
+# the fleet's plugin-update pattern (SOM-DOC-11016), so the
+# panel's verdict lands before the shell (and this panel) dies.
+#
+# Usage: cli-restart
+# CLI_PANEL_NO_RESTART=1 prints the plan without scheduling
+# (tests, dry runs).
+
+if [[ ${CLI_PANEL_NO_RESTART:-} == "1" ]]; then
+  echo "cli-restart: would run: omarchy restart shell (in 2s, detached)"
+  exit 0
+fi
+
+if ! command -v omarchy >/dev/null 2>&1; then
+  echo "cli-restart: omarchy CLI not on PATH — restart the shell by hand"
+  exit 0
+fi
+
+setsid nohup bash -c 'sleep 2; omarchy restart shell' >/dev/null 2>&1 &
+echo "cli-restart: shell restart scheduled in 2s — re-summon the panel after"
+exit 0

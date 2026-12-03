@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11055 | somacomarchy.cli | SoMaCoSF
+"""somacomarchy.cli update check, per the fleet UPDATE
+contract (SOM-DOC-11016, ~/workspace/omarchy-plugin/UPDATE-CONTRACT.md)
+and the Panel Standard's state-from-bytes rule (SOM-DOC-11033, C4).
+
+Read-only toward the installed plugin and the repo; prints
+exactly one JSON object and exits 0 on every handled path.
+Every failure degrades into the JSON as a typed state with a
+reason — never a crash, never a false verdict. The logic lives
+in bin/updatelib.py, shared with bin/cli-update.
+
+One component: this plugin vs SoMaCoSF/omarchy-cli.
+Upstream is graded from bytes: the repo clone fetched in the
+check run is authoritative and grades; the raw manifest
+fetch is advisory (it can lag the repo behind a CDN cache) —
+a disagreement is recorded in the result's reason, never a
+veto. When no clone can be made, the fetch grades as the
+fallback with the clone failure stated. Versions compare as
+versions; a local build ahead of the published one is
+`ahead` — a fact, never an update offer.
+The result is also persisted to the state dir
+(update-check.json) for the State tab.
+
+Usage: cli-update-check
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import updatelib  # noqa: E402
+
+
+def main(argv):
+    print(json.dumps(updatelib.compute_check(), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
