@@ -1583,7 +1583,8 @@ founder's box remains the acceptance grade.
   test_updateall 32/32, test_forma_lane 41/41,
   run_tests 41/41 — **324 checks, all green**, and
   the same total again from a fresh clone of the
-  pushed repo.
+  pushed repo (verified on the shipped bytes,
+  b5b6ad6).
 
 ### Snapshot and index
 
